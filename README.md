@@ -1,28 +1,98 @@
-Free Version
-<a href="https://play.google.com/store/apps/details?id=aenu.ax360e.free&pcampaignid=web_share">
-<img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" alt="Get it on Google Play" height="80"/>
-</a>
+# aX360e AI Lab
 
-Donation Version
-<a href="https://play.google.com/store/apps/details?id=aenu.ax360e&pcampaignid=web_share">
-<img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" alt="Get it on Google Play" height="80"/>
-</a>
+Experimental, AI-assisted Android build of the
+[aX360e](https://github.com/aenu1/ax360e) Xbox 360 emulator. This fork is for
+learning, hobby experimentation, and evaluating what human-directed AI tools
+can contribute to emulator integration and maintenance.
 
-Compilation Steps (Windows using Android Studio):
+This is **not** an official aX360e, Xenia Canary, Xenia Edge, or Xenia release.
+It is not endorsed by those projects and carries no compatibility or stability
+guarantee.
 
-Rename app/build.gradle.bak to app/build.gradle  and complete the signing information.
+## Current scope
 
-LICENSE:
+- Based on `aenu1/ax360e` v1.21.
+- ARM64 (`arm64-v8a`) and Android 9+.
+- Separate application ID: `io.github.woofahrayetcode.ax360e`.
+- Dedicated signing identity; it installs beside other aX360e builds.
+- Ad-free: this fork does not use the upstream author's AdMob IDs or app-open
+  ad manager.
+- The recorded Xenia Canary baseline and Android patch boundary are described
+  in [UPSTREAM_PROVENANCE.md](docs/UPSTREAM_PROVENANCE.md).
+- Xenia Edge changes are considered only as isolated, attributed patches after
+  the Canary integration is stable.
 
-Please check the LICENSE file under the appropriate file header and directory for detailed information.
+The source does not contain Xbox BIOS files, MCPX data, game packages, ROMs,
+or copyrighted game assets. Supply only files that you own and are legally
+permitted to use.
 
+## Build
 
---------
+Install:
 
-编译步骤(Windows下，使用Android Studio)
+- JDK 17 or newer;
+- Android SDK platform 35;
+- Android build-tools 35.0.0;
+- Android NDK 27.0.12077973;
+- CMake 3.22.1.
 
-1:
-重命名 app/build.gradle.bak为app/build.gradle，并补全签名信息
+The Gradle wrapper downloads the verified official Gradle 8.11.1
+distribution. From a clean checkout:
 
-协议:
-请检查相应文件头和目录下的许可证文件以获取详细信息。
+```sh
+./gradlew :app:testDebugUnitTest :app:assembleDebug \
+  --no-daemon --console=plain
+```
+
+The debug APK is
+`app/build/outputs/apk/debug/app-debug.apk`.
+
+An unsigned release APK can be compiled without signing material:
+
+```sh
+./gradlew :app:assembleRelease --no-daemon --console=plain
+```
+
+Signed release builds use four `AX360E_*` environment variables described in
+[SIGNING.md](docs/SIGNING.md). Signing material must never be committed.
+
+Validate either artifact with:
+
+```sh
+python3 tools/verify_apk.py --debug app/build/outputs/apk/debug/app-debug.apk
+python3 tools/verify_apk.py --release app/build/outputs/apk/release/app-release.apk
+```
+
+## AI assistance
+
+AI tools assist with code search, patch planning, build-system work, source
+integration, documentation, and validation in this fork. Contributions and
+generated changes are reviewed by the repository owner before release, but
+AI-assisted output is not a guarantee of correctness.
+
+The fork exists to explore what is possible when emulator maintenance is
+approached as a human-directed AI-assisted hobby project. It should not be
+treated as a security, compatibility, or legal review.
+
+## Native test runner
+
+`run_test.py` cross-compiles selected Xenia Catch2 test targets for Android,
+pushes them to an attached arm64 device, and stores results below
+`t/run_test/`.
+
+```sh
+python3 run_test.py
+```
+
+Run `python3 run_test.py --help` for target, configuration, NDK, and ADB
+options.
+
+## Upstream work and attribution
+
+This project carries aX360e's Android integration, Wunkolo's ARM64 backend
+work, Xenia Canary's emulator core, and the licenses of the vendored
+dependencies. Upstream links and the original license files are preserved in
+the source and in [UPSTREAM_PROVENANCE.md](docs/UPSTREAM_PROVENANCE.md).
+
+Use upstream issue trackers for upstream behavior. Keep AI-lab identity,
+build, and Android integration feedback in this repository.
