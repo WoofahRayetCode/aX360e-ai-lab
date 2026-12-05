@@ -29,11 +29,10 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Set up Android
-        uses: android-actions/setup-android@v3
-
       - name: Install pinned Android toolchain
         run: |
+          command -v sdkmanager
+          test -n "$ANDROID_HOME"
           yes | sdkmanager --licenses >/dev/null
           sdkmanager \
             "platforms;android-35" \
