@@ -34,7 +34,8 @@ Install:
 - Android SDK platform 35;
 - Android build-tools 35.0.0;
 - Android NDK 27.0.12077973;
-- CMake 3.22.1.
+- CMake 3.22.1;
+- host `glslangValidator` and `spirv-opt` tools (for shader generation).
 
 The Gradle wrapper downloads the verified official Gradle 8.11.1
 distribution. From a clean checkout:
