@@ -31,11 +31,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
   union Modification {
     // If anything in this is structure is changed in a way not compatible with
     // the previous layout, invalidate the pipeline storages by increasing this
-    // version number (0xYYYYMMDD)!
-    // TODO(Triang3l): Change to 0xYYYYMMDD once it's out of the rapid
-    // prototyping stage (easier to do small granular updates with an
-    // incremental counter).
-    static constexpr uint32_t kVersion = 19;
+    // version number (0xYYYYMMDD)! The pipeline storage version is the
+    // maximum of this and PipelineDescription::kVersion, so this must be a
+    // date too, otherwise increasing it has no effect.
+    static constexpr uint32_t kVersion = 0x20261130;
 
     enum class DepthStencilMode : uint32_t {
       kNoModifiers,
@@ -443,14 +442,16 @@ class SpirvShaderTranslator : public ShaderTranslator {
                         bool native_2x_msaa_no_attachments,
                         bool edram_fragment_shader_interlock,
                         uint32_t draw_resolution_scale_x = 1,
-                        uint32_t draw_resolution_scale_y = 1)
+                        uint32_t draw_resolution_scale_y = 1,
+                        uint32_t edram_tile_count = xenos::kEdramTileCount)
       : features_(features),
         native_2x_msaa_with_attachments_(native_2x_msaa_with_attachments),
         native_2x_msaa_no_attachments_(native_2x_msaa_no_attachments),
         edram_fragment_shader_interlock_(edram_fragment_shader_interlock),
         zpd_full_counters_(cvars::occlusion_query_full_counters),
         draw_resolution_scale_x_(draw_resolution_scale_x),
-        draw_resolution_scale_y_(draw_resolution_scale_y) {}
+        draw_resolution_scale_y_(draw_resolution_scale_y),
+        edram_tile_count_(edram_tile_count) {}
 
   uint64_t GetDefaultVertexShaderModification(
       uint32_t dynamic_addressable_register_count,
@@ -879,6 +880,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
   bool native_2x_msaa_no_attachments_;
   uint32_t draw_resolution_scale_x_;
   uint32_t draw_resolution_scale_y_;
+  uint32_t edram_tile_count_;
 
   // Scale of the draw being translated. All position-dependent paths use
   // these. Only fetch offset scaling uses draw_resolution_scale_x_/y_ directly.

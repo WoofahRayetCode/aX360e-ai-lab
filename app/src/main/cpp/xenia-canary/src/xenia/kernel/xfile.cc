@@ -8,6 +8,9 @@
  */
 
 #include "xenia/kernel/xfile.h"
+
+#include <algorithm>
+
 #include "xenia/vfs/virtual_file_system.h"
 
 #include "xenia/base/byte_stream.h"
@@ -17,10 +20,12 @@
 namespace xe {
 namespace kernel {
 
-XFile::XFile(KernelState* kernel_state, vfs::File* file, bool synchronous)
+XFile::XFile(KernelState* kernel_state, vfs::File* file, bool synchronous,
+             bool allow_buffering)
     : XObject(kernel_state, kObjectType),
       file_(file),
-      is_synchronous_(synchronous) {
+      is_synchronous_(synchronous),
+      allow_buffering_(allow_buffering) {
   async_event_ = threading::Event::CreateAutoResetEvent(false);
   assert_not_null(async_event_);
 }
@@ -77,6 +82,8 @@ X_STATUS XFile::QueryDirectory(X_FILE_DIRECTORY_INFORMATION* out_info,
     }
   }
 
+  entry->update();
+
   auto end = reinterpret_cast<uint8_t*>(out_info) + length;
   const auto& entry_name = entry->name();
   if (reinterpret_cast<uint8_t*>(&out_info->file_name[0]) + entry_name.size() >
@@ -88,7 +95,8 @@ X_STATUS XFile::QueryDirectory(X_FILE_DIRECTORY_INFORMATION* out_info,
   out_info->next_entry_offset = 0;
   out_info->file_index = static_cast<uint32_t>(find_index_);
   out_info->creation_time = entry->create_timestamp();
-  out_info->last_access_time = entry->access_timestamp();
+  // FATX lists the write time as the access time.
+  out_info->last_access_time = entry->write_timestamp();
   out_info->last_write_time = entry->write_timestamp();
   out_info->change_time = entry->write_timestamp();
   out_info->end_of_file = entry->size();
@@ -102,16 +110,21 @@ X_STATUS XFile::QueryDirectory(X_FILE_DIRECTORY_INFORMATION* out_info,
 
 X_STATUS XFile::Read(uint32_t buffer_guest_address, uint32_t buffer_length,
                      uint64_t byte_offset, uint32_t* out_bytes_read,
-                     uint32_t apc_context, bool notify_completion) {
+                     uint32_t apc_context, bool notify_completion,
+                     bool* out_pending) {
   std::lock_guard<std::mutex> lock(file_lock_);
   return ReadInternal(buffer_guest_address, buffer_length, byte_offset,
-                      out_bytes_read, apc_context, notify_completion);
+                      out_bytes_read, apc_context, notify_completion,
+                      out_pending);
 }
 
 X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
                              uint32_t buffer_length, uint64_t byte_offset,
                              uint32_t* out_bytes_read, uint32_t apc_context,
-                             bool notify_completion) {
+                             bool notify_completion, bool* out_pending) {
+  if (out_pending) {
+    *out_pending = false;
+  }
   // (Windows 修复) 读档恢复出的 XFile 若重开底层文件失败,XFile::Restore
   // 会带着空 file_ 返回;这里无判空直接调用会 AV(实测:读档后游戏读
   // 存档时打开的文件,顶层异常过滤器弹 "Unhandled Exception in Xenia")。
@@ -177,6 +190,10 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
                       : memory()->TranslateVirtual(buffer_guest_address),
                   buffer_length),
               size_t(byte_offset), &bytes_read);
+          if (out_pending && !is_synchronous_) {
+            *out_pending = device()->is_io_queued() ||
+                           (!allow_buffering_ && result == X_STATUS_SUCCESS);
+          }
           if (XSUCCEEDED(result)) {
             if (buffer_physical_heap) {
               buffer_physical_heap->TriggerCallbacks(
@@ -192,6 +209,8 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
         }
       }
     }
+  } else if (out_pending && !is_synchronous_) {
+    *out_pending = device()->is_io_queued();
   }
 
   if (out_bytes_read) {
@@ -214,8 +233,18 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
 
 X_STATUS XFile::ReadScatter(uint32_t segments_guest_address, uint32_t length,
                             uint64_t byte_offset, uint32_t* out_bytes_read,
-                            uint32_t apc_context) {
+                            uint32_t apc_context, bool* out_pending) {
   std::lock_guard<std::mutex> lock(file_lock_);
+  if (out_pending) {
+    *out_pending = false;
+  }
+  if (out_bytes_read) {
+    *out_bytes_read = 0;
+  }
+  if (!length) {
+    return ReadInternal(0, 0, byte_offset, out_bytes_read, apc_context, true,
+                        out_pending);
+  }
   X_STATUS result = X_STATUS_SUCCESS;
 
   // segments points to an array of buffer pointers of type
@@ -244,7 +273,7 @@ X_STATUS XFile::ReadScatter(uint32_t segments_guest_address, uint32_t length,
                                         ? byte_offset + read_total
                                         : byte_offset)
                                  : -1,
-                     &bytes_read, apc_context, false);
+                     &bytes_read, apc_context, false, out_pending);
 
     if (result != X_STATUS_SUCCESS) {
       break;
@@ -272,11 +301,25 @@ X_STATUS XFile::ReadScatter(uint32_t segments_guest_address, uint32_t length,
 
 X_STATUS XFile::Write(uint32_t buffer_guest_address, uint32_t buffer_length,
                       uint64_t byte_offset, uint32_t* out_bytes_written,
-                      uint32_t apc_context) {
+                      uint32_t apc_context, bool* out_pending) {
   std::lock_guard<std::mutex> lock(file_lock_);
+  if (out_pending) {
+    *out_pending = false;
+  }
   if (byte_offset == uint64_t(-1)) {
     // Write from current position.
     byte_offset = position_;
+  }
+
+  bool extends_file = false;
+  if (out_pending && !is_synchronous_ && !allow_buffering_ && buffer_length &&
+      !device()->is_io_queued()) {
+    // TODO(boma): Compare NtWriteFile returns for unbuffered async writes
+    // within and past EOF on real hardware.
+    entry()->update();
+    uint64_t file_size = entry()->size();
+    extends_file =
+        byte_offset > file_size || buffer_length > file_size - byte_offset;
   }
 
   size_t bytes_written = 0;
@@ -292,6 +335,11 @@ X_STATUS XFile::Write(uint32_t buffer_guest_address, uint32_t buffer_length,
       std::span<uint8_t>(memory()->TranslateVirtual(buffer_guest_address),
                          buffer_length),
       size_t(byte_offset), &bytes_written);
+  if (out_pending && !is_synchronous_) {
+    *out_pending = device()->is_io_queued() ||
+                   (!allow_buffering_ && buffer_length && !extends_file &&
+                    result == X_STATUS_SUCCESS);
+  }
   if (XSUCCEEDED(result)) {
     position_ += bytes_written;
   }
@@ -306,6 +354,60 @@ X_STATUS XFile::Write(uint32_t buffer_guest_address, uint32_t buffer_length,
   if (out_bytes_written) {
     *out_bytes_written = uint32_t(bytes_written);
   }
+
+  async_event_->Set();
+  return result;
+}
+
+X_STATUS XFile::WriteGather(uint32_t segments_guest_address, uint32_t length,
+                            uint64_t byte_offset, uint32_t* out_bytes_written,
+                            uint32_t apc_context) {
+  std::lock_guard<std::mutex> lock(file_lock_);
+
+  if (byte_offset == uint64_t(-1)) {
+    // Write from current position.
+    byte_offset = position_;
+  }
+
+  // Like ReadScatter, the segments are FILE_SEGMENT_ELEMENTs that each point
+  // at one 4 KiB page, and only the last one may be partly used.
+  auto segments = reinterpret_cast<xe::be<uint32_t>*>(
+      memory()->TranslateVirtual(segments_guest_address));
+  constexpr uint32_t page_size = 4096;
+
+  X_STATUS result = X_STATUS_SUCCESS;
+  uint32_t written_total = 0;
+
+  while (written_total < length) {
+    uint32_t write_length = std::min(length - written_total, page_size);
+    size_t bytes_written = 0;
+    result = file_->WriteSync(
+        std::span<uint8_t>(memory()->TranslateVirtual(*segments), write_length),
+        size_t(byte_offset + written_total), &bytes_written);
+
+    if (XFAILED(result)) {
+      break;
+    }
+
+    written_total += uint32_t(bytes_written);
+    position_ = byte_offset + written_total;
+
+    if (bytes_written != write_length) {
+      break;
+    }
+
+    segments++;
+  }
+
+  if (out_bytes_written) {
+    *out_bytes_written = written_total;
+  }
+
+  XIOCompletion::IONotification notify;
+  notify.apc_context = apc_context;
+  notify.num_bytes = written_total;
+  notify.status = result;
+  NotifyIOCompletionPorts(notify);
 
   async_event_->Set();
   return result;
@@ -351,12 +453,13 @@ bool XFile::Save(ByteStream* stream) {
     return false;
   }
 
-  stream->Write(file_->entry()->absolute_path());
+  stream->Write(std::string_view(file_->entry()->absolute_path()));
   stream->Write<uint64_t>(position_);
   stream->Write(file_access());
   stream->Write<bool>(
       (file_->entry()->attributes() & vfs::kFileAttributeDirectory) != 0);
   stream->Write<bool>(is_synchronous_);
+  stream->Write<bool>(allow_buffering_);
 
   return true;
 }
@@ -375,6 +478,7 @@ object_ref<XFile> XFile::Restore(KernelState* kernel_state,
   auto access = stream->Read<uint32_t>();
   auto is_directory = stream->Read<bool>();
   auto is_synchronous = stream->Read<bool>();
+  auto allow_buffering = stream->Read<bool>();
 
   // XELOGD("XFile {:08X} ({})", file->handle(), abs_path);
 
@@ -394,6 +498,7 @@ object_ref<XFile> XFile::Restore(KernelState* kernel_state,
   file->file_ = vfs_file;
   file->position_ = position;
   file->is_synchronous_ = is_synchronous;
+  file->allow_buffering_ = allow_buffering;
 
   return object_ref<XFile>(file);
 }

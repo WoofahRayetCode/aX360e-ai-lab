@@ -9,6 +9,8 @@
 
 #include "xenia/gpu/command_processor.h"
 
+#include <algorithm>
+
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
@@ -239,7 +241,7 @@ void CommandProcessor::Shutdown() {
 
   worker_running_ = false;
   write_ptr_index_event_->Set();
-  worker_thread_->Wait(0, 0, 0, nullptr);
+  worker_thread_->Wait(0, kernel::X_KPROCESSOR_MODE::KernelMode, 0, nullptr);
   worker_thread_.reset();
 }
 
@@ -263,6 +265,14 @@ void CommandProcessor::RequestFrameTrace(
   }
   trace_state_ = TraceState::kSingleFrame;
   trace_frame_path_ = root_path;
+}
+
+void CommandProcessor::SetTraceFrameNumbers(
+    const std::filesystem::path& root_path,
+    std::vector<uint32_t> frame_numbers) {
+  assert_false(worker_running_);
+  trace_frame_path_ = root_path;
+  trace_frame_numbers_ = std::move(frame_numbers);
 }
 
 void CommandProcessor::BeginTracing(const std::filesystem::path& root_path) {
@@ -536,11 +546,35 @@ void CommandProcessor::ShutdownContext() {
 
 void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
   read_ptr_index_ = 0;
+  // A title launched after another one starts with a fresh ring buffer.
+  write_ptr_index_ = 0;
   primary_buffer_ptr_ = ptr;
   primary_buffer_size_ = uint32_t(1) << (size_log2 + 3);
 
   std::memset(kernel_state_->memory()->TranslatePhysical(primary_buffer_ptr_),
               0, primary_buffer_size_);
+}
+
+void CommandProcessor::ResetRingBuffer() {
+  auto reset = [this]() {
+    read_ptr_index_ = 0;
+    write_ptr_index_ = 0;
+    read_ptr_writeback_ptr_ = 0;
+    abort_ring_buffer_ = false;
+  };
+
+  if (paused_ || !worker_running_ || !worker_thread_) {
+    reset();
+    return;
+  }
+
+  abort_ring_buffer_ = true;
+  threading::Fence fence;
+  CallInThread([&reset, &fence]() {
+    reset();
+    fence.Signal();
+  });
+  fence.Wait();
 }
 
 void CommandProcessor::EnableReadPointerWriteBack(uint32_t ptr,
@@ -605,13 +639,7 @@ void CommandProcessor::LogRegisterSets(uint32_t base_register_index,
 #if XE_ENABLE_GPU_REG_WRITE_LOGGING == 1
   if (cvars::log_guest_driven_gpu_register_written_values &&
       logging::ShouldLog(LogLevel::Debug)) {
-    auto target = logging::internal::GetThreadBuffer();
-
-    auto target_ptr = target.first;
-
-    size_t total_size = 0;
-
-    size_t rem_size = target.second;
+    logging::LoggerBatch<LogLevel::Debug> logger{};
 
     for (uint32_t i = 0; i < n_values; ++i) {
       uint32_t register_index = base_register_index + i;
@@ -622,22 +650,12 @@ void CommandProcessor::LogRegisterSets(uint32_t base_register_index,
           RegisterFile::GetRegisterInfo(register_index);
 
       if (!reginfo) {
-        auto tmpres = fmt::format_to_n(target_ptr, rem_size,
-                                       "Unknown_Reg{:04X} <- {:08X}\n",
-                                       register_index, value);
-        target_ptr = tmpres.out;
-        rem_size -= tmpres.size;
-        total_size += tmpres.size;
-
+        logger("Unknown_Reg{:04X} <- {:08X}\n", register_index, value);
       } else {
-        auto tmpres = fmt::format_to_n(target_ptr, rem_size, "{} <- {:08X}\n",
-                                       reginfo->name, value);
-        rem_size -= tmpres.size;
-        target_ptr = tmpres.out;
-        total_size += tmpres.size;
+        logger("{} <- {:08X}\n", reginfo->name, value);
       }
     }
-    logging::internal::AppendLogLine(LogLevel::Debug, 'd', total_size);
+    logger.submit('d');
   }
 #endif
 }

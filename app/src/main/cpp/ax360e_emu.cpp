@@ -37,6 +37,7 @@
 #include "xenia/hid/nop/nop_hid.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_ui.h"
+#include "xenia/kernel/xam/ui/keyboard_ui.h"
 #include "xenia/vfs/devices/host_path_device.h"
 
 #include "emulator.h"
@@ -536,7 +537,7 @@ void EmulatorApp::emu_thr_main() {
     // Setup and initialize all subsystems. If we can't do something
     // (unsupported system, memory issues, etc) this will fail early.
     xe::X_STATUS result = emu->Setup(
-            emu_window->window(), emu_window->imgui_drawer(), true,
+            emu_window->window(), emu_window->imgui_drawer(), true, true,
             create_audio_system, create_graphics_system, create_input_drivers);
     if (XFAILED(result)) {
         XELOGE("Failed to setup emulator: {:08X}", result);
@@ -963,7 +964,8 @@ namespace ae{
         // The dialog lives on the emulator UI thread; marshal there and
         // re-check the receiver, the dialog may close in the meantime.
         g_windowed_app->app_context().CallInUIThread([s,done](){
-            auto* dialog=xe::kernel::xam::KeyboardInputDialog::GetActiveTextInput();
+            auto* dialog =
+                xe::kernel::xam::ui::KeyboardInputDialog::GetActiveTextInput();
             if(dialog) dialog->ApplyImeText(s,done);
         });
     }

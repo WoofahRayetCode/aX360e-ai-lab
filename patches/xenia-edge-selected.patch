@@ -1,0 +1,257 @@
+diff --git a/src/xenia/kernel/xam/xam_info.cc b/src/xenia/kernel/xam/xam_info.cc
+index 33c0cc62f..2a2affb75 100644
+--- a/src/xenia/kernel/xam/xam_info.cc
++++ b/src/xenia/kernel/xam/xam_info.cc
+@@ -1157,7 +1157,7 @@ uint32_t XamAllocImpl(uint32_t flags, uint32_t size,
+   uint32_t ptr = kernel_state()->memory()->SystemHeapAlloc(size);
+   *out_ptr = ptr;
+ 
+-  return X_ERROR_SUCCESS;
++  return ptr ? X_ERROR_SUCCESS : 0x8007000E;
+ }
+ 
+ dword_result_t XamAlloc_entry(dword_t flags, dword_t size, lpdword_t out_ptr) {
+diff --git a/src/xenia/vfs/devices/disc_image_file.cc b/src/xenia/vfs/devices/disc_image_file.cc
+index d1db59d68..1b59be91b 100644
+--- a/src/xenia/vfs/devices/disc_image_file.cc
++++ b/src/xenia/vfs/devices/disc_image_file.cc
+@@ -27,14 +27,15 @@ X_STATUS DiscImageFile::ReadSync(std::span<uint8_t> buffer, size_t byte_offset,
+     return X_STATUS_END_OF_FILE;
+   }
+ 
+-  if (entry_->data_offset() >= entry_->mmap()->size()) {
+-    xe::FatalError("This ISO image is corrupted and cannot be played.");
+-    return X_STATUS_END_OF_FILE;
+-  }
+-
+   size_t real_offset = entry_->data_offset() + byte_offset;
+   size_t real_length =
+       std::min(buffer.size(), entry_->data_size() - byte_offset);
++  // A truncated image ends before the files it lists.
++  if (entry_->data_offset() >= entry_->mmap()->size() ||
++      real_offset + real_length > entry_->mmap()->size()) {
++    xe::FatalError("This ISO image is corrupted and cannot be played.");
++    return X_STATUS_END_OF_FILE;
++  }
+   std::memcpy(buffer.data(), entry_->mmap()->data() + real_offset, real_length);
+   *out_bytes_read = real_length;
+   return X_STATUS_SUCCESS;
+diff --git a/src/xenia/apu/xma_context_new.cc b/src/xenia/apu/xma_context_new.cc
+index a9ca1c6af..7cd61f22c 100644
+--- a/src/xenia/apu/xma_context_new.cc
++++ b/src/xenia/apu/xma_context_new.cc
+@@ -102,8 +102,12 @@ RingBuffer XmaContextNew::PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data) {
+   // Output buffer is a ring buffer. We need to write from the write offset
+   // to the read offset.
+   RingBuffer output_rb(output_buffer, output_capacity);
+-  output_rb.set_read_offset(output_read_offset);
+-  output_rb.set_write_offset(output_write_offset);
++  // The offsets wrap modulo the capacity, so skip them for an empty buffer,
++  // which titles can set and which is rejected before any decoding.
++  if (output_capacity) {
++    output_rb.set_read_offset(output_read_offset);
++    output_rb.set_write_offset(output_write_offset);
++  }
+   remaining_subframe_blocks_in_output_buffer_ =
+       (int32_t)output_rb.write_count() / kOutputBytesPerBlock;
+ 
+diff --git a/src/xenia/kernel/xthread.cc b/src/xenia/kernel/xthread.cc
+index 55ce7f5d5..2fe3afe82 100644
+--- a/src/xenia/kernel/xthread.cc
++++ b/src/xenia/kernel/xthread.cc
+@@ -613,6 +613,8 @@ X_STATUS XThread::Exit(int exit_code) {
+                                   old_irql);
+ 
+   kernel_state()->OnThreadExit(this);
++  // A wait for the loader lock or in DllMain marked us running again.
++  kthread->thread_state = KTHREAD_STATE_TERMINATED;
+ 
+   // Notify processor of our exit.
+   emulator()->processor()->OnThreadExit(thread_id_);
+diff --git a/src/xenia/memory.cc b/src/xenia/memory.cc
+index f0c4f86a7..db4775a31 100644
+--- a/src/xenia/memory.cc
++++ b/src/xenia/memory.cc
+@@ -2868,7 +2868,8 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
+   // Given address must be a region base address.
+   uint32_t base_page_number = (base_address - heap_base_) / page_size_;
+   auto base_page_entry = page_table_[base_page_number];
+-  if (base_page_entry.base_address != base_page_number) {
++  if (!base_page_entry.state ||
++      base_page_entry.base_address != base_page_number) {
+     XELOGE("BaseHeap::Release failed because address is not a region start");
+     return false;
+   }
+diff --git a/src/xenia/gpu/spirv_shader_translator.cc b/src/xenia/gpu/spirv_shader_translator.cc
+index 1ea2d7f08..79022cdaa 100644
+--- a/src/xenia/gpu/spirv_shader_translator.cc
++++ b/src/xenia/gpu/spirv_shader_translator.cc
+@@ -4244,26 +4244,39 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
+         builder_->createAccessChain(spv::StorageClassUniform,
+                                     uniform_system_constants_, id_vector_temp_),
+         spv::NoPrecision);
+-    // X - pixel X .0 in the magnitude, is back-facing in the sign bit.
++    // One host pixel does the memory export of its guest pixel, so the
++    // position is truncated after the resolution scale inversion there, to the
++    // guest pixel's. Otherwise truncating before it keeps the host pixel's
++    // place within the guest pixel.
+     assert_true(input_fragment_coordinates_ != spv::NoResult);
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(const_int_0_);
+-    spv::Id param_gen_x = builder_->createUnaryBuiltinCall(
+-        type_float_, ext_inst_glsl_std_450_, GLSLstd450FAbs,
+-        builder_->createUnaryBuiltinCall(
+-            type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor,
+-            builder_->createLoad(
+-                builder_->createAccessChain(spv::StorageClassInput,
+-                                            input_fragment_coordinates_,
+-                                            id_vector_temp_),
+-                spv::NoPrecision)));
+-    // Apply resolution scale inversion after truncating.
+-    if (GetCurrentDrawResolutionScaleX() > 1) {
+-      param_gen_x = builder_->createBinOp(
+-          spv::OpFMul, type_float_, param_gen_x,
+-          builder_->makeFloatConstant(1.0f /
+-                                      float(GetCurrentDrawResolutionScaleX())));
+-    }
++    bool param_gen_guest_pixel = IsMemoryExportUsed();
++    auto param_gen_position = [&](int component, uint32_t scale) {
++      id_vector_temp_.clear();
++      id_vector_temp_.push_back(builder_->makeIntConstant(component));
++      spv::Id position = builder_->createLoad(
++          builder_->createAccessChain(spv::StorageClassInput,
++                                      input_fragment_coordinates_,
++                                      id_vector_temp_),
++          spv::NoPrecision);
++      if (scale > 1 && param_gen_guest_pixel) {
++        position =
++            builder_->createBinOp(spv::OpFDiv, type_float_, position,
++                                  builder_->makeFloatConstant(float(scale)));
++      }
++      position = builder_->createUnaryBuiltinCall(
++          type_float_, ext_inst_glsl_std_450_, GLSLstd450FAbs,
++          builder_->createUnaryBuiltinCall(type_float_, ext_inst_glsl_std_450_,
++                                           GLSLstd450Floor, position));
++      if (scale > 1 && !param_gen_guest_pixel) {
++        position = builder_->createBinOp(
++            spv::OpFMul, type_float_, position,
++            builder_->makeFloatConstant(1.0f / float(scale)));
++      }
++      return position;
++    };
++    // X - pixel X .0 in the magnitude, is back-facing in the sign bit.
++    spv::Id param_gen_x =
++        param_gen_position(0, GetCurrentDrawResolutionScaleX());
+     param_gen_x =
+         builder_->createBinOp(spv::OpFAdd, type_float_, param_gen_x,
+                               builder_->createCompositeExtract(
+@@ -4292,24 +4305,8 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
+                   const_sign_bit)));
+     }
+     // Y - pixel Y .0 in the magnitude, is point in the sign bit.
+-    id_vector_temp_.clear();
+-    id_vector_temp_.push_back(builder_->makeIntConstant(1));
+-    spv::Id param_gen_y = builder_->createUnaryBuiltinCall(
+-        type_float_, ext_inst_glsl_std_450_, GLSLstd450FAbs,
+-        builder_->createUnaryBuiltinCall(
+-            type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor,
+-            builder_->createLoad(
+-                builder_->createAccessChain(spv::StorageClassInput,
+-                                            input_fragment_coordinates_,
+-                                            id_vector_temp_),
+-                spv::NoPrecision)));
+-    // Apply resolution scale inversion after truncating.
+-    if (GetCurrentDrawResolutionScaleY() > 1) {
+-      param_gen_y = builder_->createBinOp(
+-          spv::OpFMul, type_float_, param_gen_y,
+-          builder_->makeFloatConstant(1.0f /
+-                                      float(GetCurrentDrawResolutionScaleY())));
+-    }
++    spv::Id param_gen_y =
++        param_gen_position(1, GetCurrentDrawResolutionScaleY());
+     param_gen_y =
+         builder_->createBinOp(spv::OpFAdd, type_float_, param_gen_y,
+                               builder_->createCompositeExtract(
+diff --git a/src/xenia/ui/vulkan/vulkan_presenter.cc b/src/xenia/ui/vulkan/vulkan_presenter.cc
+index 845586bfc..a5620cc41 100644
+--- a/src/xenia/ui/vulkan/vulkan_presenter.cc
++++ b/src/xenia/ui/vulkan/vulkan_presenter.cc
+@@ -1830,6 +1830,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(
+           swapchain_effect_pipeline.swapchain_pipeline =
+               CreateGuestOutputPaintPipeline(
+                   swapchain_effect, paint_context_.swapchain_render_pass);
++          swapchain_effect_pipeline.swapchain_format =
++              paint_context_.swapchain_render_pass_format;
+           if (swapchain_effect_pipeline.swapchain_pipeline == VK_NULL_HANDLE) {
+             guest_output_flow.effect_count = 0;
+           }
+diff --git a/src/xenia/gpu/vulkan/vulkan_command_processor.cc b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+index 5300bb5b2..64258237d 100644
+--- a/src/xenia/gpu/vulkan/vulkan_command_processor.cc
++++ b/src/xenia/gpu/vulkan/vulkan_command_processor.cc
+@@ -547,8 +547,9 @@ bool VulkanCommandProcessor::SetupContext() {
+   zpd_draw_resolution_scale_x_ = draw_resolution_scale_x;
+   zpd_draw_resolution_scale_y_ = draw_resolution_scale_y;
+ 
+-  const VkDeviceSize zpd_counter_sink_range =
+-      XenosZPDReport::kCounterSizeBytes * kQueryPoolCapacity;
++  // Holds the counter binding until the counter buffer replaces it. Queries
++  // only open after that so shaders never index it and one slot is enough.
++  const VkDeviceSize zpd_counter_sink_range = XenosZPDReport::kCounterSizeBytes;
+   if (zpd_counter_binding_used &&
+       !ui::vulkan::util::CreateDedicatedAllocationBuffer(
+           vulkan_device, zpd_counter_sink_range,
+diff --git a/src/xenia/cpu/backend/a64/a64_sequences.cc b/src/xenia/cpu/backend/a64/a64_sequences.cc
+index 8a4d76c37..15b1fb70f 100644
+--- a/src/xenia/cpu/backend/a64/a64_sequences.cc
++++ b/src/xenia/cpu/backend/a64/a64_sequences.cc
+@@ -3417,13 +3417,14 @@ EMITTER_OPCODE_TABLE(OPCODE_CAST, CAST_I32_F32, CAST_I64_F64, CAST_F32_I32,
+ // ============================================================================
+ struct DID_SATURATE
+     : Sequence<DID_SATURATE, I<OPCODE_DID_SATURATE, I8Op, V128Op>> {
++  // The PPC front end passes the lanes that saturated (see SetSatIfAny) so
++  // this is whether any is nonzero
+   static void Emit(A64Emitter& e, const EmitArgType& i) {
+-    // TODO(has207): Implement saturation tracking. ARM64 NEON saturating
+-    // ops (sqadd/uqadd/etc.) set FPSR.QC — clear it before the saturating
+-    // op, then read it here with mrs. Requires coordinating with all
+-    // ARITHMETIC_SATURATE vector paths. Always returns 0 for now (same as
+-    // x64 backend).
+-    e.mov(i.dest, 0);
++    int s = SrcVReg(e, i.src1, 0);
++    e.umaxv(SReg(0), VReg(s).s4);
++    e.umov(e.w0, VReg(0).s4[0]);
++    e.cmp(e.w0, 0);
++    e.cset(i.dest, Xbyak_aarch64::NE);
+   }
+ };
+ EMITTER_OPCODE_TABLE(OPCODE_DID_SATURATE, DID_SATURATE);
+diff --git a/src/xenia/cpu/ppc/ppc_emit_alu.cc b/src/xenia/cpu/ppc/ppc_emit_alu.cc
+index 802be0ec3..f7ddbd1f8 100644
+--- a/src/xenia/cpu/ppc/ppc_emit_alu.cc
++++ b/src/xenia/cpu/ppc/ppc_emit_alu.cc
+@@ -747,7 +747,9 @@ int InstrEmit_orx(PPCHIRBuilder& f, const InstrData& i) {
+     // chrispy: this special version of orx is db16cyc and is heavily used in
+     // spinlocks. since we do not emit any code for this we end up wasting a ton
+     // of power
+-    if (i.code == 0x7FFFFB78) {
++    // The low thread priority hint (or r1,r1,r1) heads spin loops the same way,
++    // such as XeFu's mailbox service.
++    if (i.code == 0x7FFFFB78 || i.code == 0x7C210B78) {
+       f.DelayExecution();
+     } else {
+       // Sometimes used as no-op.
+diff --git a/src/xenia/kernel/xfile.cc b/src/xenia/kernel/xfile.cc
+index fe2bd3b41..df9df5738 100644
+--- a/src/xenia/kernel/xfile.cc
++++ b/src/xenia/kernel/xfile.cc
+@@ -114,7 +114,8 @@ X_STATUS XFile::QueryDirectoryInternal(X_FILE_DIRECTORY_INFORMATION* out_info,
+   out_info->next_entry_offset = 0;
+   out_info->file_index = static_cast<uint32_t>(find_index_);
+   out_info->creation_time = entry->create_timestamp();
+-  out_info->last_access_time = entry->access_timestamp();
++  // FATX lists the write time as the access time.
++  out_info->last_access_time = entry->write_timestamp();
+   out_info->last_write_time = entry->write_timestamp();
+   out_info->change_time = entry->write_timestamp();
+   out_info->end_of_file = entry->size();

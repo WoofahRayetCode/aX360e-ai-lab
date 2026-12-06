@@ -78,8 +78,13 @@ public class AboutActivity extends AppCompatActivity {
                 + " *部分修正与优化\n"
                 +"1.21(2026-11-29)\n"
                 + " *部分修正与优化\n";
+        final String lab="\n"
+                +"1.21.0-ai.2(2026-12-05)\n"
+                +" *AI-assisted aX360e AI Lab fork\n"
+                +" *Updated to Xenia Canary b18fd867\n"
+                +" *Added selected Xenia Edge correctness and Vulkan fixes\n";
 
-        return log;
+        return log+lab;
     }
 
     TextView text;

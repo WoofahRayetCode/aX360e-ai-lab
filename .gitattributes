@@ -1,1 +1,3 @@
 patches/*.patch -whitespace
+app/src/main/cpp/xenia-canary/** -whitespace
+app/src/main/cpp/xenia-canary/third_party/** -text

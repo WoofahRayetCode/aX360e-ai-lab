@@ -36,6 +36,11 @@ message(STATUS "Target architecture: XE_TARGET_AARCH64=${XE_TARGET_AARCH64} XE_T
 # Options
 option(XENIA_BUILD_TESTS "Build test suites" OFF)
 option(XENIA_BUILD_MISC "Build misc subprojects (trace viewers, shader compiler, vfs-dump, demos)" OFF)
+option(XENIA_ENABLE_GPU_TRACE "Enable GPU trace capture in Release" OFF)
+
+if(XENIA_ENABLE_GPU_TRACE)
+  add_compile_definitions(XE_OPTION_GPU_TRACE=1)
+endif()
 
 # Toggle profiler
 add_compile_definitions(XE_OPTION_PROFILING=0)
@@ -87,6 +92,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # Include helpers
 include(cmake/XeniaHelpers.cmake)
 
+# Generate version.h (git branch/commit) in the build directory
+include(cmake/XeniaVersion.cmake)
+
 # Global include directories (these apply to all targets via directory scope)
 include_directories(
   ${PROJECT_SOURCE_DIR}
@@ -101,7 +109,9 @@ include_directories(SYSTEM
 # Global defines
 add_compile_definitions(
   VULKAN_HPP_NO_TO_STRING
-  IMGUI_DISABLE_DEFAULT_FONT
+  IMGUI_DISABLE_DEFAULT_FONT_BITMAP  # Keep the vector font for the fallback
+  IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+  IMGUI_USE_WCHAR32  # Characters above U+FFFF
   USE_CPP17  # Tabulate
 )
 
@@ -133,7 +143,6 @@ if(MSVC)
     _AMD64=1
     UNICODE
     _UNICODE
-    IMGUI_DISABLE_OBSOLETE_FUNCTIONS
   )
   add_link_options(
     /ignore:4006  # Ignores complaints about empty obj files
@@ -153,7 +162,7 @@ if(MSVC)
   string(APPEND CMAKE_EXE_LINKER_FLAGS_CHECKED " /INCREMENTAL:NO")
   add_compile_definitions($<$<CONFIG:Checked>:DEBUG>)
 
-  # Debug: use release runtime (/MD) for heap performance, matching premake
+  # Debug: use release runtime (/MD) for heap performance
   string(REPLACE "/MDd" "/MD" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
   string(REPLACE "/MDd" "/MD" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
   add_compile_definitions($<$<CONFIG:Debug>:DEBUG>)
@@ -299,9 +308,14 @@ else()
   # linker/archiver LTO plugin version mismatch with clang's bitcode)
   add_compile_options($<$<CONFIG:Release>:-flto=thin>)
   add_link_options($<$<CONFIG:Release>:-flto=thin>)
-  #add_link_options($<$<CONFIG:Release>:-fuse-ld=lld>)
-  find_program(LLVM_AR NAMES llvm-ar)
-  find_program(LLVM_RANLIB NAMES llvm-ranlib)
+  add_link_options($<$<CONFIG:Release>:-fuse-ld=lld>)
+  get_filename_component(XE_COMPILER_REAL_PATH "${CMAKE_CXX_COMPILER}" REALPATH)
+  get_filename_component(XE_COMPILER_DIR "${XE_COMPILER_REAL_PATH}" DIRECTORY)
+  string(REGEX MATCH "^[0-9]+" XE_COMPILER_MAJOR "${CMAKE_CXX_COMPILER_VERSION}")
+  find_program(LLVM_AR NAMES llvm-ar-${XE_COMPILER_MAJOR} llvm-ar
+               HINTS "${XE_COMPILER_DIR}")
+  find_program(LLVM_RANLIB NAMES llvm-ranlib-${XE_COMPILER_MAJOR} llvm-ranlib
+               HINTS "${XE_COMPILER_DIR}")
   if(LLVM_AR)
     set(CMAKE_AR "${LLVM_AR}" CACHE FILEPATH "" FORCE)
   endif()

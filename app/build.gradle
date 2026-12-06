@@ -21,8 +21,8 @@ android {
         applicationId "io.github.woofahrayetcode.ax360e"
         minSdk 28
         targetSdk 35
-        versionCode 121001
-        versionName "1.21.0-ai.1"
+        versionCode 121002
+        versionName "1.21.0-ai.2"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
