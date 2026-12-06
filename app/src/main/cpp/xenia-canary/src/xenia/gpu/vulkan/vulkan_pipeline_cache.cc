@@ -13,6 +13,10 @@
 #include <cstring>
 #include <set>
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 #include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/byte_order.h"
@@ -58,6 +62,12 @@ DEFINE_int32(
     "automatically (75% of logical CPU cores), a positive number to specify "
     "the number of threads explicitly (up to the number of logical CPU cores), "
     "0 to disable multithreaded pipeline creation.",
+    "Vulkan");
+
+DEFINE_bool(
+    log_vulkan_pipeline_creation, false,
+    "Log the guest shader hashes of every graphics pipeline right before it is "
+    "created, to identify shaders that crash the host driver's compiler.",
     "Vulkan");
 
 DECLARE_bool(spirv_disable_rounding_mode_rte);
@@ -484,6 +494,24 @@ VulkanPipelineCache::GetCurrentVertexShaderModification(
   auto pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
   uint32_t user_clip_planes =
       pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;
+  const auto& device_properties =
+      command_processor_.GetVulkanDevice()->properties();
+  if (user_clip_planes) {
+    bool cull_only = pa_cl_clip_cntl.ucp_cull_only_ena;
+    if (!(cull_only ? device_properties.shaderCullDistance
+                    : device_properties.shaderClipDistance)) {
+      bool& warned = cull_only ? warned_unsupported_cull_distance_
+                               : warned_unsupported_clip_distance_;
+      if (!warned) {
+        XELOGW(
+            "Vulkan: host lacks shader{}Distance; guest {} planes will be "
+            "ignored and may cause rendering artifacts",
+            cull_only ? "Cull" : "Clip", cull_only ? "cull" : "clip");
+        warned = true;
+      }
+      user_clip_planes = 0;
+    }
+  }
   modification.vertex.user_clip_plane_count = xe::bit_count(user_clip_planes);
   modification.vertex.user_clip_plane_cull =
       uint32_t(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
@@ -491,9 +519,20 @@ VulkanPipelineCache::GetCurrentVertexShaderModification(
   // Vertex kill via the kill flag (oPts.z). The "and" operator (kill only when
   // all vertices of the primitive request it) is emulated with a cull distance;
   // the "or" operator sets the position to NaN in the translator.
-  modification.vertex.vertex_kill_and =
-      uint32_t((shader.writes_point_size_edge_flag_kill_vertex() & 0b100) &&
-               !pa_cl_clip_cntl.vtx_kill_or);
+  bool vertex_kill_and =
+      (shader.writes_point_size_edge_flag_kill_vertex() & 0b100) &&
+      !pa_cl_clip_cntl.vtx_kill_or;
+  if (vertex_kill_and && !device_properties.shaderCullDistance) {
+    if (!warned_unsupported_vertex_kill_) {
+      XELOGW(
+          "Vulkan: host lacks shaderCullDistance; guest AND vertex kills "
+          "will be ignored and may cause rendering artifacts");
+      warned_unsupported_vertex_kill_ = true;
+    }
+    modification.vertex.ignore_vertex_kill = 1;
+  } else {
+    modification.vertex.vertex_kill_and = uint32_t(vertex_kill_and);
+  }
 
   if (host_vertex_shader_type ==
       Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
@@ -996,6 +1035,12 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(
     return false;
   }
 
+  // Dump shader files if desired (same as the D3D12 backend), for diagnosing
+  // host driver shader compiler failures.
+  if (!cvars::dump_shaders.empty()) {
+    translation.Dump(cvars::dump_shaders, "vk");
+  }
+
   // TODO(Triang3l): Log that the shader has been successfully translated in
   // common code.
 
@@ -1075,6 +1120,11 @@ void VulkanPipelineCache::TranslateShadersForStorage(
       continue;
     }
     VulkanShader* shader = shader_it->second;
+    if (shader->type() == xenos::ShaderType::kVertex &&
+        !AreVertexShaderRequirementsMet(
+            SpirvShaderTranslator::Modification(needed.second))) {
+      continue;
+    }
     VulkanShader::VulkanTranslation* translation =
         static_cast<VulkanShader::VulkanTranslation*>(
             shader->GetOrCreateTranslation(needed.second));
@@ -1496,6 +1546,21 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   return true;
 }
 
+bool VulkanPipelineCache::AreVertexShaderRequirementsMet(
+    SpirvShaderTranslator::Modification modification) const {
+  const auto& device_properties =
+      command_processor_.GetVulkanDevice()->properties();
+  if (modification.vertex.user_clip_plane_count &&
+      !(modification.vertex.user_clip_plane_cull
+            ? device_properties.shaderCullDistance
+            : device_properties.shaderClipDistance)) {
+    return false;
+  }
+  return !modification.vertex.vertex_kill_and ||
+         (device_properties.shaderCullDistance &&
+          !modification.vertex.ignore_vertex_kill);
+}
+
 bool VulkanPipelineCache::ArePipelineRequirementsMet(
     const PipelineDescription& description) const {
   if (description.zpd_total && !zpd_hybrid_supported_) {
@@ -1519,6 +1584,11 @@ bool VulkanPipelineCache::ArePipelineRequirementsMet(
 
   const ui::vulkan::VulkanDevice::Properties& device_properties =
       command_processor_.GetVulkanDevice()->properties();
+
+  if (!AreVertexShaderRequirementsMet(SpirvShaderTranslator::Modification(
+          description.vertex_shader_modification))) {
+    return false;
+  }
 
   if (!device_properties.geometryShader &&
       description.geometry_shader != PipelineGeometryShader::kNone) {
@@ -3244,8 +3314,33 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
   VkPipeline pipeline;
+#if defined(__ANDROID__)
+  // Logged synchronously to logcat so that it survives host driver shader
+  // compiler crashes inside vkCreateGraphicsPipelines.
+  if (cvars::log_vulkan_pipeline_creation) {
+    __android_log_print(
+        ANDROID_LOG_INFO, "ax360e",
+        "Creating pipeline %016llX VS %016llX/%016llX PS %016llX/%016llX "
+        "placeholder=%d geometry=%u tessellation=%u",
+        static_cast<unsigned long long>(description.GetHash()),
+        static_cast<unsigned long long>(description.vertex_shader_hash),
+        static_cast<unsigned long long>(description.vertex_shader_modification),
+        static_cast<unsigned long long>(description.pixel_shader_hash),
+        static_cast<unsigned long long>(description.pixel_shader_modification),
+        creating_placeholder, static_cast<unsigned>(description.geometry_shader),
+        static_cast<unsigned>(description.tessellation_mode));
+  }
+#endif
   VkResult result = dfn.vkCreateGraphicsPipelines(
       device, vk_pipeline_cache_, 1, &pipeline_create_info, nullptr, &pipeline);
+#if defined(__ANDROID__)
+  if (cvars::log_vulkan_pipeline_creation) {
+    __android_log_print(ANDROID_LOG_INFO, "ax360e",
+                        "Created pipeline %016llX placeholder=%d result=%d",
+                        static_cast<unsigned long long>(description.GetHash()),
+                        creating_placeholder, static_cast<int>(result));
+  }
+#endif
   if (result != VK_SUCCESS) {
     if (creation_arguments.pixel_shader) {
       XELOGE(

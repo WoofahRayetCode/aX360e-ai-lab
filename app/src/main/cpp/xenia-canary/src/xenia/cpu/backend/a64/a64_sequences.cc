@@ -636,14 +636,14 @@ static Xbyak_aarch64::Label* EmitSingleRangeCheck(
 }
 
 // PPC FMA NaN selection (PowerISA 4.6.7.2):
-// The first NaN operand by position (frA=s1, frC=s2, frB=s3) wins,
+// The first NaN operand by position (frA=s1, frB=s3, frC=s2) wins,
 // regardless of QNaN vs SNaN.  If it's an SNaN, quiet it (set the
 // quiet bit).  If no operand is NaN, use hardware FMA; generated NaN
 // (from 0*inf or inf-inf) becomes the PPC default QNaN.
 // ARM64's fmadd may propagate a different NaN than PPC's positional
 // rule, so NaN inputs are handled entirely in software.
 static void EmitFmaWithPpcNan_F64(A64Emitter& e, DReg dest, DReg s1, DReg s2,
-                                  DReg s3, bool is_sub) {
+                                  DReg s3, bool is_sub, bool negate) {
   e.ChangeFpcrMode(FPCRMode::Fpu);
   auto& nan_path = e.NewCachedLabel();
   auto& done = e.NewCachedLabel();
@@ -662,8 +662,14 @@ static void EmitFmaWithPpcNan_F64(A64Emitter& e, DReg dest, DReg s1, DReg s2,
   }
   // If result is NaN (0*inf or inf-inf), canonicalize to PPC default.
   e.fcmp(dest, dest);
-  e.b(VC, done);
-  e.mov(e.x0, static_cast<uint64_t>(0xFFF8000000000000ull));
+  auto& invalid = e.NewCachedLabel();
+  e.b(VS, invalid);
+  if (negate) {
+    e.fneg(dest, dest);
+  }
+  e.b(done);
+  e.L(invalid);
+  e.mov(e.x0, static_cast<uint64_t>(0x7FF8000000000000ull));
   e.fmov(dest, e.x0);
   e.b(done);
 
@@ -678,17 +684,17 @@ static void EmitFmaWithPpcNan_F64(A64Emitter& e, DReg dest, DReg s1, DReg s2,
   e.b(done);
   e.L(s1_not_nan);
 
-  auto& s2_not_nan = e.NewCachedLabel();
-  e.fcmp(s2, s2);
-  e.b(VC, s2_not_nan);
-  e.fmov(e.x0, s2);
+  auto& s3_not_nan = e.NewCachedLabel();
+  e.fcmp(s3, s3);
+  e.b(VC, s3_not_nan);
+  e.fmov(e.x0, s3);
   e.orr(e.x0, e.x0, static_cast<uint64_t>(1ull << 51));
   e.fmov(dest, e.x0);
   e.b(done);
-  e.L(s2_not_nan);
+  e.L(s3_not_nan);
 
-  // Must be s3 (at least one NaN exists).
-  e.fmov(e.x0, s3);
+  // Must be s2 (at least one NaN exists).
+  e.fmov(e.x0, s2);
   e.orr(e.x0, e.x0, static_cast<uint64_t>(1ull << 51));
   e.fmov(dest, e.x0);
 
@@ -696,7 +702,7 @@ static void EmitFmaWithPpcNan_F64(A64Emitter& e, DReg dest, DReg s1, DReg s2,
 }
 
 static void EmitFmaWithPpcNan_F32(A64Emitter& e, SReg dest, SReg s1, SReg s2,
-                                  SReg s3, bool is_sub) {
+                                  SReg s3, bool is_sub, bool negate) {
   e.ChangeFpcrMode(FPCRMode::Fpu);
   auto& nan_path = e.NewCachedLabel();
   auto& done = e.NewCachedLabel();
@@ -712,8 +718,14 @@ static void EmitFmaWithPpcNan_F32(A64Emitter& e, SReg dest, SReg s1, SReg s2,
     e.fmadd(dest, s1, s2, s3);
   }
   e.fcmp(dest, dest);
-  e.b(VC, done);
-  e.mov(e.w0, static_cast<uint64_t>(0xFFC00000u));
+  auto& invalid = e.NewCachedLabel();
+  e.b(VS, invalid);
+  if (negate) {
+    e.fneg(dest, dest);
+  }
+  e.b(done);
+  e.L(invalid);
+  e.mov(e.w0, static_cast<uint64_t>(0x7FC00000u));
   e.fmov(dest, e.w0);
   e.b(done);
 
@@ -727,16 +739,16 @@ static void EmitFmaWithPpcNan_F32(A64Emitter& e, SReg dest, SReg s1, SReg s2,
   e.b(done);
   e.L(s1_not_nan);
 
-  auto& s2_not_nan = e.NewCachedLabel();
-  e.fcmp(s2, s2);
-  e.b(VC, s2_not_nan);
-  e.fmov(e.w0, s2);
+  auto& s3_not_nan = e.NewCachedLabel();
+  e.fcmp(s3, s3);
+  e.b(VC, s3_not_nan);
+  e.fmov(e.w0, s3);
   e.orr(e.w0, e.w0, static_cast<uint32_t>(1u << 22));
   e.fmov(dest, e.w0);
   e.b(done);
-  e.L(s2_not_nan);
+  e.L(s3_not_nan);
 
-  e.fmov(e.w0, s3);
+  e.fmov(e.w0, s2);
   e.orr(e.w0, e.w0, static_cast<uint32_t>(1u << 22));
   e.fmov(dest, e.w0);
 
@@ -4005,7 +4017,8 @@ struct MUL_ADD_F32
       e.mov(e.w0, static_cast<uint64_t>(c.u));
       e.fmov(e.s2, e.w0);
     }
-    EmitFmaWithPpcNan_F32(e, i.dest, s1, s2, s3, /*is_sub=*/false);
+    EmitFmaWithPpcNan_F32(e, i.dest, s1, s2, s3, /*is_sub=*/false,
+                          i.instr->flags & ARITHMETIC_NEGATE_RESULT);
   }
 };
 struct MUL_ADD_F64
@@ -4043,7 +4056,8 @@ struct MUL_ADD_F64
     }
     auto* range_done =
         EmitSingleRangeCheck(e, i.instr->flags, i.dest, {s1, s2, s3});
-    EmitFmaWithPpcNan_F64(e, i.dest, s1, s2, s3, /*is_sub=*/false);
+    EmitFmaWithPpcNan_F64(e, i.dest, s1, s2, s3, /*is_sub=*/false,
+                          i.instr->flags & ARITHMETIC_NEGATE_RESULT);
     if (range_done) {
       e.L(*range_done);
     }
@@ -4087,6 +4101,10 @@ struct MUL_ADD_V128
             Xbyak_aarch64::ptr(
                 e.sp, static_cast<int32_t>(StackLayout::GUEST_SCRATCH) + 32));
       e.fmla(VReg(2).s4, VReg(s1).s4, VReg(s2).s4);
+
+      if (i.instr->flags & ARITHMETIC_NEGATE_RESULT) {
+        e.fneg(VReg(2).s4, VReg(2).s4);
+      }
 
       // PPC NaN fixup (sources on stack at offsets 0/16/32).
       FixupVmxNan_V128_Fma(e);
@@ -4141,7 +4159,8 @@ struct MUL_SUB_F64
     }
     auto* range_done =
         EmitSingleRangeCheck(e, i.instr->flags, i.dest, {s1, s2, s3});
-    EmitFmaWithPpcNan_F64(e, i.dest, s1, s2, s3, /*is_sub=*/true);
+    EmitFmaWithPpcNan_F64(e, i.dest, s1, s2, s3, /*is_sub=*/true,
+                          i.instr->flags & ARITHMETIC_NEGATE_RESULT);
     if (range_done) {
       e.L(*range_done);
     }
@@ -4183,6 +4202,10 @@ struct MUL_SUB_V128
                 e.sp, static_cast<int32_t>(StackLayout::GUEST_SCRATCH) + 32));
       e.fneg(VReg(2).s4, VReg(2).s4);
       e.fmla(VReg(2).s4, VReg(s1).s4, VReg(s2).s4);
+
+      if (i.instr->flags & ARITHMETIC_NEGATE_RESULT) {
+        e.fneg(VReg(2).s4, VReg(2).s4);
+      }
 
       // PPC NaN fixup (sources on stack at offsets 0/16/32).
       FixupVmxNan_V128_Fma(e);

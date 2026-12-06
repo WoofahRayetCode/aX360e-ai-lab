@@ -9,11 +9,20 @@
 
 #include "xenia/ui/imgui_drawer.h"
 
+#include <array>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
-#include <typeinfo>
 #include <cstring>
+#include <fstream>
 #include <ranges>
+#include <sstream>
+#include <string>
+#include <typeinfo>
+
+#if XE_PLATFORM_LINUX
+#include <unistd.h>
+#endif
 
 #include "third_party/imgui/imgui.h"
 #include "xenia/base/assert.h"
@@ -57,14 +66,106 @@ DEFINE_uint32(font_size, 14, "Allows user to set custom font size.", "UI");
 UPDATE_from_uint32(font_size, 2024, 8, 31, 20, 12);
 
 DEFINE_bool(show_fps_overlay, false,
-            "Show a frame rate overlay drawn with ImGui.", "UI");
+            "Show an in-game performance OSD drawn with ImGui.", "UI");
 DEFINE_int32(fps_overlay_position, 0,
-             "Position of the FPS overlay: 0 = top-left, 1 = top-right, "
+             "Position of the performance OSD: 0 = top-left, 1 = top-right, "
              "2 = bottom-left, 3 = bottom-right.",
              "UI");
 
 namespace xe {
 namespace ui {
+
+namespace {
+
+#if XE_PLATFORM_LINUX
+struct ProcessPerformance {
+  bool cpu_available = false;
+  bool memory_available = false;
+  float cpu_percent = 0.0f;
+  float memory_mib = 0.0f;
+};
+
+bool ReadProcessCpuTicks(uint64_t& cpu_ticks) {
+  std::ifstream stat_file("/proc/self/stat");
+  std::string line;
+  if (!stat_file || !std::getline(stat_file, line)) {
+    return false;
+  }
+  const size_t command_end = line.rfind(')');
+  if (command_end == std::string::npos) {
+    return false;
+  }
+  std::istringstream fields(line.substr(command_end + 1));
+  std::string ignored;
+  for (size_t field = 3; field <= 13; ++field) {
+    if (!(fields >> ignored)) {
+      return false;
+    }
+  }
+  uint64_t user_ticks = 0;
+  uint64_t system_ticks = 0;
+  if (!(fields >> user_ticks >> system_ticks)) {
+    return false;
+  }
+  cpu_ticks = user_ticks + system_ticks;
+  return true;
+}
+
+bool ReadProcessMemory(float& memory_mib) {
+  std::ifstream statm_file("/proc/self/statm");
+  uint64_t virtual_pages = 0;
+  uint64_t resident_pages = 0;
+  if (!(statm_file >> virtual_pages >> resident_pages)) {
+    return false;
+  }
+  const long page_size = sysconf(_SC_PAGESIZE);
+  if (page_size <= 0) {
+    return false;
+  }
+  memory_mib =
+      float(double(resident_pages) * double(page_size) / (1024.0 * 1024.0));
+  return true;
+}
+
+ProcessPerformance ReadProcessPerformance() {
+  using clock = std::chrono::steady_clock;
+  static bool initialized = false;
+  static clock::time_point last_sample{};
+  static uint64_t last_cpu_ticks = 0;
+  static ProcessPerformance cached{};
+
+  const clock::time_point now = clock::now();
+  if (initialized &&
+      std::chrono::duration_cast<std::chrono::milliseconds>(now - last_sample)
+              .count() < 1000) {
+    return cached;
+  }
+
+  uint64_t cpu_ticks = 0;
+  const bool cpu_available = ReadProcessCpuTicks(cpu_ticks);
+  const long ticks_per_second = sysconf(_SC_CLK_TCK);
+  if (initialized && cpu_available && ticks_per_second > 0) {
+    const double elapsed_seconds =
+        std::chrono::duration<double>(now - last_sample).count();
+    if (elapsed_seconds > 0.0 && cpu_ticks >= last_cpu_ticks) {
+      cached.cpu_percent =
+          float(double(cpu_ticks - last_cpu_ticks) /
+                (elapsed_seconds * double(ticks_per_second)) * 100.0);
+      cached.cpu_available = true;
+    }
+  }
+
+  cached.memory_available = ReadProcessMemory(cached.memory_mib);
+  if (cpu_available) {
+    last_cpu_ticks = cpu_ticks;
+  }
+  last_sample = now;
+  initialized = true;
+  return cached;
+}
+#endif
+
+}  // namespace
 
 static_assert(sizeof(ImmediateVertex) == sizeof(ImDrawVert),
               "Vertex types must match");
@@ -711,12 +812,24 @@ void ImGuiDrawer::SetPresenter(Presenter* new_presenter) {
   }
 }
 
+void ImGuiDrawer::SetPerformanceOverlayEnabled(bool enabled, int position) {
+  OVERRIDE_bool(show_fps_overlay, enabled);
+  OVERRIDE_int32(fps_overlay_position, std::clamp(position, 0, 3));
+  if (enabled) {
+    AttachToPresenterIfNeeded();
+  } else {
+    DetachFromPresenterIfUnused();
+  }
+  if (presenter_) {
+    presenter_->RequestUIPaintFromUIThread();
+  }
+}
+
 void ImGuiDrawer::AttachToPresenterIfNeeded() {
   if (!presenter_ || ui_drawer_attached_) {
     return;
   }
-  if (dialogs_.empty() && notifications_.empty() &&
-      !cvars::show_fps_overlay) {
+  if (dialogs_.empty() && notifications_.empty() && !cvars::show_fps_overlay) {
     return;
   }
   presenter_->AddUIDrawerFromUIThread(this, z_order_);
@@ -841,7 +954,7 @@ void ImGuiDrawer::Draw(UIDrawContext& ui_draw_context) {
   }
 
   if (draw_fps) {
-    DrawFpsOverlay(io);
+    DrawPerformanceOverlay(io);
   }
 
   ImGui::Render();
@@ -1127,48 +1240,121 @@ void ImGuiDrawer::DetachIfLastWindowRemoved() {
   DetachFromPresenterIfUnused();
 }
 
-void ImGuiDrawer::DrawFpsOverlay(ImGuiIO& io) {
+void ImGuiDrawer::DrawPerformanceOverlay(ImGuiIO& io) {
   // Guest frame stats recorded by the GPU command processor on each presented
   // game frame - the real game frame rate, not the host UI repaint cadence.
   float instant_ms, avg_ms, fps;
-  xe::GetFrameStats(instant_ms, avg_ms, fps);
+  const bool frame_stats_fresh = xe::GetFrameStats(instant_ms, avg_ms, fps);
+  std::array<float, internal::kFrameHistoryCapacity> frame_history{};
+  const size_t history_count =
+      xe::GetFrameHistory(frame_history.data(), frame_history.size());
 
-  constexpr float kPadding = 10.f;
+  // The Android presenter clips into the landscape cutout region. Keep the
+  // panel beyond that physical boundary; the vertical inset is much smaller.
+  constexpr float kSafeHorizontalPadding = 96.f;
+  constexpr float kSafeVerticalPadding = 32.f;
   ImVec2 pos;
   ImVec2 pivot;
   switch (cvars::fps_overlay_position) {
     case 1:  // Top-right.
-      pos = ImVec2(io.DisplaySize.x - kPadding, kPadding);
+      pos = ImVec2(io.DisplaySize.x - kSafeHorizontalPadding,
+                   kSafeVerticalPadding);
       pivot = ImVec2(1.f, 0.f);
       break;
     case 2:  // Bottom-left.
-      pos = ImVec2(kPadding, io.DisplaySize.y - kPadding);
+      pos = ImVec2(kSafeHorizontalPadding,
+                   io.DisplaySize.y - kSafeVerticalPadding);
       pivot = ImVec2(0.f, 1.f);
       break;
     case 3:  // Bottom-right.
-      pos = ImVec2(io.DisplaySize.x - kPadding, io.DisplaySize.y - kPadding);
+      pos = ImVec2(io.DisplaySize.x - kSafeHorizontalPadding,
+                   io.DisplaySize.y - kSafeVerticalPadding);
       pivot = ImVec2(1.f, 1.f);
       break;
     default:  // Top-left.
-      pos = ImVec2(kPadding, kPadding);
+      pos = ImVec2(kSafeHorizontalPadding, kSafeVerticalPadding);
       pivot = ImVec2(0.f, 0.f);
       break;
   }
+
+  ImGui::PushFont(nullptr, font_size_ * 1.5f);
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.015f, 0.04f, 0.06f, 0.92f));
+  ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.25f, 0.45f, 0.48f, 0.85f));
+  ImGui::PushStyleColor(ImGuiCol_PlotLines, ImVec4(0.28f, 0.85f, 0.72f, 1.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.f, 10.f));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.f);
   ImGui::SetNextWindowPos(pos, ImGuiCond_Always, pivot);
-  ImGui::SetNextWindowBgAlpha(0.4f);
-  if (ImGui::Begin("##fps_overlay", nullptr,
+  if (ImGui::Begin("##performance_osd", nullptr,
                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                        ImGuiWindowFlags_AlwaysAutoResize |
                        ImGuiWindowFlags_NoSavedSettings |
                        ImGuiWindowFlags_NoNav |
-                       ImGuiWindowFlags_NoFocusOnAppearing)) {
-    if (fps > 0.f) {
-      ImGui::Text("FPS: %.1f (%.1f ms)", double(fps), double(avg_ms));
+                       ImGuiWindowFlags_NoFocusOnAppearing |
+                       ImGuiWindowFlags_NoBringToFrontOnFocus)) {
+    ImGui::TextDisabled("PERFORMANCE");
+    if (frame_stats_fresh && fps > 0.f) {
+      const ImVec4 fps_color = fps >= 29.0f ? ImVec4(0.45f, 0.94f, 0.78f, 1.0f)
+                                            : ImVec4(1.0f, 0.72f, 0.35f, 1.0f);
+      ImGui::TextUnformatted("FPS");
+      ImGui::SameLine(0.f, 8.f);
+      ImGui::TextColored(fps_color, "%.1f", double(fps));
+      ImGui::Text("Frame  %.2f ms", double(avg_ms));
+      ImGui::SameLine(0.f, 8.f);
+      ImGui::TextDisabled("now %.2f", double(instant_ms));
     } else {
-      ImGui::Text("FPS: --");
+      ImGui::TextUnformatted("FPS    --");
+      ImGui::TextUnformatted("Frame  --");
     }
+
+    if (frame_stats_fresh && history_count >= 2) {
+      float chart_max_ms = 34.0f;
+      for (size_t i = 0; i < history_count; ++i) {
+        chart_max_ms = std::max(chart_max_ms, frame_history[i]);
+      }
+      ImGui::PlotLines(
+          "##frame_times", frame_history.data(),
+          static_cast<int>(history_count), 0, nullptr, 0.0f,
+          chart_max_ms * 1.08f,
+          ImVec2(ImGui::GetFontSize() * 11.0f, ImGui::GetFontSize() * 1.6f));
+    } else {
+      ImGui::PlotLines(
+          "##frame_times_empty", frame_history.data(), 1, 0, nullptr, 0.0f,
+          34.0f,
+          ImVec2(ImGui::GetFontSize() * 11.0f, ImGui::GetFontSize() * 1.6f));
+    }
+
+#if XE_PLATFORM_LINUX
+    const ProcessPerformance process = ReadProcessPerformance();
+    ImGui::Separator();
+    if (process.cpu_available) {
+      ImGui::Text("CPU  %5.1f%%", double(process.cpu_percent));
+    } else {
+      ImGui::TextUnformatted("CPU      --");
+    }
+    ImGui::SameLine(0.f, 12.f);
+    if (process.memory_available) {
+      ImGui::Text("RAM %6.0f MiB", double(process.memory_mib));
+    } else {
+      ImGui::TextUnformatted("RAM      --");
+    }
+    if (performance_cpu_celsius_ > 0.0f) {
+      ImGui::Text("Temp CPU %.0f°C", double(performance_cpu_celsius_));
+    } else {
+      ImGui::TextUnformatted("Temp CPU --");
+    }
+    ImGui::SameLine(0.f, 12.f);
+    if (performance_gpu_celsius_ > 0.0f) {
+      ImGui::Text("GPU %.0f°C", double(performance_gpu_celsius_));
+    } else {
+      ImGui::TextUnformatted("GPU --");
+    }
+#endif
   }
   ImGui::End();
+  ImGui::PopStyleVar(3);
+  ImGui::PopStyleColor(3);
+  ImGui::PopFont();
 }
 
 void ImGuiDrawer::UpdateGamepads() {

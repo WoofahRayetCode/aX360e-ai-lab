@@ -426,6 +426,8 @@ void CommandProcessor::WorkerThreadMain() {
     // (读档后 guest 内存已是存档时刻内容,旧缓存会导致画面缺失/黑屏)。
     OnPrimaryBufferBegin();
     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
+    published_read_ptr_index_.store(read_ptr_index_,
+                                    std::memory_order_release);
 
     // TODO(benvanik): use reader->Read_update_freq_ and only issue after moving
     //     that many indices.
@@ -505,6 +507,7 @@ bool CommandProcessor::Restore(ByteStream* stream) {
   primary_buffer_ptr_ = stream->Read<uint32_t>();
   primary_buffer_size_ = stream->Read<uint32_t>();
   read_ptr_index_ = stream->Read<uint32_t>();
+  published_read_ptr_index_.store(read_ptr_index_, std::memory_order_release);
   read_ptr_update_freq_ = stream->Read<uint32_t>();
   read_ptr_writeback_ptr_ = stream->Read<uint32_t>();
   write_ptr_index_.store(stream->Read<uint32_t>());
@@ -546,6 +549,7 @@ void CommandProcessor::ShutdownContext() {
 
 void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
   read_ptr_index_ = 0;
+  published_read_ptr_index_.store(0, std::memory_order_release);
   // A title launched after another one starts with a fresh ring buffer.
   write_ptr_index_ = 0;
   primary_buffer_ptr_ = ptr;
@@ -558,6 +562,7 @@ void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
 void CommandProcessor::ResetRingBuffer() {
   auto reset = [this]() {
     read_ptr_index_ = 0;
+    published_read_ptr_index_.store(0, std::memory_order_release);
     write_ptr_index_ = 0;
     read_ptr_writeback_ptr_ = 0;
     abort_ring_buffer_ = false;

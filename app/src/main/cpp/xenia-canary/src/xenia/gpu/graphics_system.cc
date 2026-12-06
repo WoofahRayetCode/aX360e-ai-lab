@@ -439,6 +439,8 @@ uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
   uint32_t r = (addr & 0xFFFF) / 4;
 
   switch (r) {
+    case 0x01C4:  // CP_RB_RPTR
+      return command_processor_->read_pointer_index();
     case 0x0F00:  // RB_EDRAM_TIMING
       return 0x08100748;
     case 0x0F01:  // RB_BC_CONTROL

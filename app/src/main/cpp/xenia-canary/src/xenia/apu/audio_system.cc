@@ -56,6 +56,7 @@ AudioSystem::AudioSystem(cpu::Processor* processor)
     client.callback = 0;
     client.callback_arg = 0;
     client.wrapped_callback_arg = 0;
+    client.priming_frames = 0;
     client.in_use = false;
   }
 
@@ -152,8 +153,12 @@ void AudioSystem::WorkerThreadMain() {
         const uint64_t min_us =
             scalar > 0.0 ? static_cast<uint64_t>(kAudioPumpInterval / scalar)
                          : kAudioPumpInterval;
-        clients_[client_index].next_pump_us =
-            (earliest_pump_us > now ? earliest_pump_us : now) + min_us;
+        clients_[client_index].next_pump_us = NextAudioPumpDeadline(
+            earliest_pump_us, now, min_us,
+            clients_[client_index].priming_frames);
+        if (clients_[client_index].priming_frames) {
+          --clients_[client_index].priming_frames;
+        }
       }
     }
 
@@ -282,6 +287,8 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
   xe::store_and_swap<uint32_t>(memory()->TranslateVirtual(ptr), callback_arg);
 
   clients_[index].driver = driver;
+  clients_[index].next_pump_us = 0;
+  clients_[index].priming_frames = kAudioPrimingFrames;
   clients_[index].callback = callback;
   clients_[index].callback_arg = callback_arg;
   clients_[index].wrapped_callback_arg = ptr;
@@ -343,6 +350,7 @@ void AudioSystem::UnregisterClient(size_t index) {
   clients_[index].callback = 0;
   clients_[index].callback_arg = 0;
   clients_[index].wrapped_callback_arg = 0;
+  clients_[index].priming_frames = 0;
   clients_[index].in_use = false;
 
   // Drain the semaphore of its count.
@@ -425,6 +433,7 @@ bool AudioSystem::Restore(ByteStream* stream) {
     client.wrapped_callback_arg = stream->Read<uint32_t>();
 
     client.next_pump_us = 0;
+    client.priming_frames = kAudioPrimingFrames;
     client.in_use = true;
 
     auto client_semaphore = client_semaphores_[id].get();

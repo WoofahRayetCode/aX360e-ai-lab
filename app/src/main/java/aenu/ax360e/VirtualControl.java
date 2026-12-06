@@ -242,11 +242,13 @@ public class VirtualControl extends android.view.SurfaceView implements View.OnT
         @Override
         public void set_x(int x) {
             this.position_x=x;
+            setup_rect();
         }
 
         @Override
         public void set_y(int y) {
             this.position_y=y;
+            setup_rect();
         }
 
         @Override
@@ -545,11 +547,13 @@ public class VirtualControl extends android.view.SurfaceView implements View.OnT
         @Override
         public void set_x(int x) {
             this.position_x=x;
+            setup_rect();
         }
 
         @Override
         public void set_y(int y) {
             this.position_y=y;
+            setup_rect();
         }
 
         @Override
@@ -768,11 +772,13 @@ public class VirtualControl extends android.view.SurfaceView implements View.OnT
         @Override
         public void set_x(int x) {
             this.position_x=x;
+            setup_rect();
         }
 
         @Override
         public void set_y(int y) {
             this.position_y=y;
+            setup_rect();
         }
 
         @Override
@@ -1009,11 +1015,17 @@ public class VirtualControl extends android.view.SurfaceView implements View.OnT
             try{
                 load_config(new JSONObject(Utils.load_string(config_file)));
             }catch(Exception e){
-                load_config(default_config());
+                load_default_config();
             }
         }else{
-            load_config(default_config());
+            load_default_config();
         }
+    }
+
+    void load_default_config() {
+        load_config(default_config());
+        default_needs_fit = true;
+        fit_components();
     }
 
     void load_config(JSONObject  config){
@@ -1121,12 +1133,62 @@ public class VirtualControl extends android.view.SurfaceView implements View.OnT
         int w_h=(int)(get_width_height(getContext(),component.get_ratio())*component.get_scale());
         component.set_x(center_x-w_h/2);
         component.set_y(center_y-w_h/2);
+        fit_components();
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        fit_components();
+    }
+
+    void fit_components() {
+        int width = getWidth(), height = getHeight();
+        if (width <= 0 || height <= 0) return;
+        DisplayMetrics dm = getContext().getResources().getDisplayMetrics();
+        int left = 0, top = 0, right = width, bottom = height;
+        androidx.core.view.WindowInsetsCompat insets =
+                androidx.core.view.ViewCompat.getRootWindowInsets(this);
+        if (insets != null) {
+            androidx.core.graphics.Insets safe = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.displayCutout()
+                            | androidx.core.view.WindowInsetsCompat.Type.systemGestures());
+            int[] location = new int[2];
+            getLocationInWindow(location);
+            View root = getRootView();
+            left = Math.max(0, safe.left - location[0]);
+            top = Math.max(0, safe.top - location[1]);
+            right = Math.min(width, root.getWidth() - safe.right - location[0]);
+            bottom = Math.min(height, root.getHeight() - safe.bottom - location[1]);
+        }
+        if (right <= left || bottom <= top) return;
+        for (Component component : components) {
+            if (default_needs_fit) {
+                component.set_x(left + (int)((long)component.get_x() * (right - left) / dm.widthPixels));
+                component.set_y(top + (int)((long)component.get_y() * (bottom - top) / dm.heightPixels));
+            }
+            int size = (int)(Math.min(dm.widthPixels, dm.heightPixels)
+                    * component.get_ratio() * component.get_scale());
+            int available = Math.min(right - left, bottom - top);
+            if (size > available) {
+                component.set_scale(component.get_scale() * available / size);
+                size = available;
+            }
+            component.set_x(fit_position(component.get_x(), size, left, right));
+            component.set_y(fit_position(component.get_y(), size, top, bottom));
+        }
+        default_needs_fit = false;
+    }
+
+    static int fit_position(int position, int size, int start, int end) {
+        return Math.max(start, Math.min(position, end - size));
     }
 
     @Override
     public void draw(Canvas canvas) {
         super.draw(canvas);
         if(!show) return;
+        fit_components();
         for(Component component:components){
             component.draw(canvas);
         }
@@ -1156,4 +1218,5 @@ public class VirtualControl extends android.view.SurfaceView implements View.OnT
     List<Component> components=new ArrayList<>();
     long last_time=0;
     boolean show;
+    boolean default_needs_fit;
 }

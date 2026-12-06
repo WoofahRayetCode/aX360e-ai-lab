@@ -12,6 +12,11 @@ def releaseSigningReady = signingValues.values().every {
     it != null && !it.trim().isEmpty()
 }
 
+def optimizedDebug = providers.gradleProperty('ax360eOptimizedDebug').getOrElse('false')
+if (!(optimizedDebug in ['true', 'false'])) {
+    throw new GradleException('ax360eOptimizedDebug must be true or false')
+}
+
 android {
     namespace 'aenu.ax360e'
     compileSdk 35
@@ -48,6 +53,14 @@ android {
         debug {
             applicationIdSuffix ".debug"
             versionNameSuffix "-debug"
+            if (optimizedDebug == 'true') {
+                externalNativeBuild {
+                    cmake {
+                        cFlags '-O2'
+                        cppFlags '-O2'
+                    }
+                }
+            }
         }
         release {
             minifyEnabled false

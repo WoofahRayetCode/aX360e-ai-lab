@@ -19,11 +19,16 @@ guarantee.
 - Dedicated signing identity; it installs beside other aX360e builds.
 - Ad-free: this fork does not use the upstream author's AdMob IDs or app-open
   ad manager.
+- Optional in-game performance OSD with guest FPS, frame-time history, emulator
+  CPU usage, resident memory usage, and CPU/GPU temperatures. Enable it under
+  **UI → Show Performance OSD** in emulator settings.
 - The recorded Xenia Canary baseline and Android patch boundary are described
   in [UPSTREAM_PROVENANCE.md](docs/UPSTREAM_PROVENANCE.md).
 - Eleven small, cleanly applicable Xenia Edge correctness and Vulkan fixes are
   included and attributed in [EDGE_AUDIT.md](docs/EDGE_AUDIT.md). The Edge
   branch is not merged wholesale.
+- An additional ARM64 FMA adaptation and the remaining Ninety-Nine Nights
+  compatibility work are described in [N3_STATUS.md](docs/N3_STATUS.md).
 
 The source does not contain Xbox BIOS files, MCPX data, game packages, ROMs,
 or copyrighted game assets. Supply only files that you own and are legally
@@ -57,6 +62,12 @@ be older and lack required flags.
 
 The debug APK is
 `app/build/outputs/apk/debug/app-debug.apk`.
+
+For performance testing, add `-Pax360eOptimizedDebug=true` to the debug build
+command. This enables native `-O2` optimization while retaining the debug
+package and generating native debug symbols; it overwrites the same debug APK.
+Optimized code may be harder to step through. Omitting the flag keeps the
+normal debug build.
 
 An unsigned release APK can be compiled without signing material:
 
