@@ -35,15 +35,22 @@ Install:
 - Android build-tools 35.0.0;
 - Android NDK 27.0.12077973;
 - CMake 3.22.1;
-- host `glslangValidator` and `spirv-opt` tools (for shader generation).
+- host Ninja and CMake.
 
 The Gradle wrapper downloads the verified official Gradle 8.11.1
 distribution. From a clean checkout:
 
 ```sh
+tools/build_host_shader_tools.sh
+export VULKAN_SDK="${RUNNER_TEMP:-/tmp}/ax360e-ai-lab-vulkan-tools"
 ./gradlew :app:testDebugUnitTest :app:assembleDebug \
   --no-daemon --console=plain
 ```
+
+`build_host_shader_tools.sh` builds `glslangValidator`, `spirv-opt`, and
+`spirv-dis` from the versions vendored by Xenia, plus the exact
+SPIRV-Headers revision recorded in `SPIRV-Tools/DEPS`. System shader tools can
+be older and lack required flags.
 
 The debug APK is
 `app/build/outputs/apk/debug/app-debug.apk`.
