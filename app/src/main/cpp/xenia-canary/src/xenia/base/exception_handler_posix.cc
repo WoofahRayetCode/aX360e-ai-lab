@@ -221,6 +221,17 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
       return;
     }
   }
+
+  // Unhandled (for instance, a host fault inside a GPU driver): restore the
+  // original disposition so the kernel re-delivers the signal to it when the
+  // faulting instruction is retried. Returning alone retries the same fault
+  // forever and silently hangs the thread.
+  // Ported from Xenia Edge commit 2f6f46b5fd105ac50b208bd9912c9ab2a285ad33
+  // (https://github.com/has207/xenia-edge/commit/2f6f46b5fd105ac50b208bd9912c9ab2a285ad33).
+  sigaction(signal_number,
+            signal_number == SIGSEGV ? &original_sigsegv_handler_
+                                     : &original_sigill_handler_,
+            nullptr);
 }
 
 void ExceptionHandler::Install(Handler fn, void* data) {

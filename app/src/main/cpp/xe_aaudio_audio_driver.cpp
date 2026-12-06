@@ -15,6 +15,7 @@
 #include <cstring>
 #include <thread>
 
+#include "xe_audio_gap_fade.h"
 #include "xenia/apu/apu_flags.h"
 #include "xenia/apu/conversion.h"
 #include "xenia/base/assert.h"
@@ -39,6 +40,19 @@ namespace apu {
 namespace aaudio {
 
 static constexpr uint32_t kStatsIntervalMs = 1000;
+
+static void UpdatePeak(std::atomic<float>& peak, const float* samples,
+                       size_t count) {
+  float block_peak = 0.0f;
+  for (size_t i = 0; i < count; ++i) {
+    block_peak = std::max(block_peak, std::fabs(samples[i]));
+  }
+  float previous = peak.load(std::memory_order_relaxed);
+  while (block_peak > previous &&
+         !peak.compare_exchange_weak(previous, block_peak,
+                                     std::memory_order_relaxed)) {
+  }
+}
 
 AAudioAudioDriver::AAudioAudioDriver(Memory* memory,
                                      xe::threading::Semaphore* semaphore,
@@ -222,15 +236,12 @@ aaudio_data_callback_result_t AAudioAudioDriver::AudioCallback(
         driver->stat_queue_depth_max_.store(depth, std::memory_order_relaxed);
       }
       if (!buffer) {
-        // 只掩蔽还欠着的部分。
+        // Only conceal the portion not supplied by the guest.
         driver->stat_gaps_.fetch_add(1, std::memory_order_relaxed);
         gapped = true;
-        // ConcealGap 重复 last_block_，因此最多只能提供一个块的源。
         const int32_t done_samples = frames_done * host_frame_channels_;
-        const int32_t owed_samples = out_samples - done_samples;
-        driver->ConcealGap(
-            output_buffer + done_samples, owed_samples,
-            std::min(owed_samples, static_cast<int32_t>(driver->host_block_samples_)));
+        driver->ConcealGap(output_buffer + done_samples,
+                           numFrames - frames_done);
         break;
       }
       if (driver->frame_channels_ == 6) {
@@ -241,11 +252,14 @@ aaudio_data_callback_result_t AAudioAudioDriver::AudioCallback(
         std::memcpy(driver->last_block_.data(), buffer,
                     driver->host_block_samples_ * sizeof(float));
       }
+      if (cvars::apu_aaudio_log_stats) {
+        UpdatePeak(driver->stat_source_peak_, driver->last_block_.data(),
+                   driver->host_block_samples_);
+      }
       driver->ApplyGainAndClamp();
       driver->ApplyFadeIn();
       driver->last_block_valid_ = true;
       driver->last_block_pos_ = 0;
-      driver->gap_blocks_ = 0;
       {
         std::unique_lock<std::mutex> guard(driver->frames_mutex_);
         driver->frames_unused_.push(buffer);
@@ -274,41 +288,25 @@ aaudio_data_callback_result_t AAudioAudioDriver::AudioCallback(
     driver->semaphore_->Release(1, nullptr);
   }
 
+  if (cvars::mute) {
+    std::fill_n(output_buffer, out_samples, 0.0f);
+  }
+  if (cvars::apu_aaudio_log_stats) {
+    UpdatePeak(driver->stat_output_peak_, output_buffer, out_samples);
+  }
+
   return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
-void AAudioAudioDriver::ConcealGap(float* output, int32_t out_samples,
-                                   int32_t copy_samples) {
-  // 尚无可重复的块：刚启动，或刚静音过。
-  if (!last_block_valid_) {
-    std::memset(output, 0, out_samples * sizeof(float));
-    return;
+void AAudioAudioDriver::ConcealGap(float* output, int32_t frames) {
+  if (last_block_valid_) {
+    FadeGapToSilence(output, static_cast<uint32_t>(frames),
+                     last_block_[host_block_samples_ - 2],
+                     last_block_[host_block_samples_ - 1]);
+  } else {
+    std::fill_n(output, frames * host_frame_channels_, 0.0f);
   }
-
-  // 重复上一个块并衰减：持平会在块率上嗡嗡作响，衰减则是渐隐而不是
-  // 突然砸到静音。
-  const float start_gain = std::pow(0.6f, static_cast<float>(gap_blocks_));
-  if (start_gain < 0.002f) {
-    std::memset(output, 0, out_samples * sizeof(float));
-    last_block_valid_ = false;
-    gap_blocks_++;
-    fade_in_pending_ = true;
-    return;
-  }
-  const float end_gain = start_gain * 0.6f;
-  const int32_t frames = copy_samples / host_frame_channels_;
-  const float step = frames > 0 ? (end_gain - start_gain) / frames : 0.0f;
-
-  for (int32_t f = 0; f < frames; ++f) {
-    const float g = start_gain + step * f;
-    output[f * 2 + 0] = last_block_[f * 2 + 0] * g;
-    output[f * 2 + 1] = last_block_[f * 2 + 1] * g;
-  }
-  if (out_samples > copy_samples) {
-    std::memset(output + copy_samples, 0,
-                (out_samples - copy_samples) * sizeof(float));
-  }
-  gap_blocks_++;
+  last_block_valid_ = false;
   fade_in_pending_ = true;
 }
 
@@ -316,8 +314,8 @@ void AAudioAudioDriver::ApplyGainAndClamp() {
   const float gain =
       driver_volume_.load(std::memory_order_relaxed);
 
-  // 5.1->2.0 折叠的峰值增益约 2.9，响的内容会超出满刻度。在这里限幅，
-  // 保证每台设备上结果一致；统计它：持续削波的修法是降增益而非更狠的限。
+  // Guest samples may exceed full scale even after downmixing. Count and
+  // clamp them before they reach the device.
   uint32_t clipped = 0;
   for (uint32_t i = 0; i < host_block_samples_; ++i) {
     float s = last_block_[i] * gain;
@@ -363,6 +361,10 @@ void AAudioAudioDriver::LogAndResetStats() {
   const int32_t odd_frames =
       stat_unexpected_frames_.exchange(0, std::memory_order_relaxed);
   const uint64_t clipped = stat_clipped_.exchange(0, std::memory_order_relaxed);
+  const float source_peak =
+      stat_source_peak_.exchange(0.0f, std::memory_order_relaxed);
+  const float output_peak =
+      stat_output_peak_.exchange(0.0f, std::memory_order_relaxed);
   const uint64_t played = (callbacks - gaps) * host_block_samples_;
 
   int32_t xruns = -1;
@@ -375,10 +377,13 @@ void AAudioAudioDriver::LogAndResetStats() {
 
   XELOGI(
       "AAudio: {} cb, {} gaps ({:.1f}%), queue avg {:.2f} max {}, xruns {}, "
-      "clipped {} ({:.3f}%){}",
+      "clipped {} ({:.3f}%), source peak {:.6f}, output peak {:.6f}, "
+      "gain {:.2f}, muted {}, source channels {}{}",
       callbacks, gaps, 100.0 * double(gaps) / double(callbacks),
       double(depth_sum) / double(callbacks), depth_max, xruns, clipped,
       played ? 100.0 * double(clipped) / double(played) : 0.0,
+      source_peak, output_peak, driver_volume_.load(std::memory_order_relaxed),
+      cvars::mute, frame_channels_,
       odd_frames ? fmt::format(", UNEXPECTED framesPerCallback {}", odd_frames)
                  : "");
 }

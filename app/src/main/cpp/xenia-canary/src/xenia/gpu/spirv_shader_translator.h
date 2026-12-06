@@ -91,6 +91,9 @@ class SpirvShaderTranslator : public ShaderTranslator {
       // in SPIR-V the spacing lives in the domain shader). Discrete uses equal
       // spacing, continuous and adaptive use fractional even.
       xenos::TessellationMode tessellation_mode : 2;
+      // Conservative fallback when AND vertex kill requires unsupported cull
+      // distances. Do not apply the more aggressive OR-kill behavior instead.
+      uint32_t ignore_vertex_kill : 1;
     } vertex;
     struct PixelShaderModification {
       // uint32_t 0.

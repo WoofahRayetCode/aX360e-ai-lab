@@ -370,6 +370,9 @@ class VulkanPipelineCache {
       VulkanRenderTargetCache::RenderPassKey render_pass_key, bool zpd_total,
       bool viz_survey, PipelineDescription& description_out) const;
 
+  bool AreVertexShaderRequirementsMet(
+      SpirvShaderTranslator::Modification modification) const;
+
   // Whether the pipeline for the given description is supported by the device.
   bool ArePipelineRequirementsMet(const PipelineDescription& description) const;
 
@@ -413,6 +416,11 @@ class VulkanPipelineCache {
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
   bool zpd_hybrid_supported_;
+
+  // Written only by the command processor thread while selecting shaders.
+  mutable bool warned_unsupported_clip_distance_ = false;
+  mutable bool warned_unsupported_cull_distance_ = false;
+  mutable bool warned_unsupported_vertex_kill_ = false;
 
   // Cached device float control features for geometry shader creation, so the
   // built-in geometry shaders run under the same float semantics as the guest

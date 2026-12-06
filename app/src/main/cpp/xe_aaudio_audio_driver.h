@@ -56,7 +56,7 @@ class AAudioAudioDriver : public AudioDriver {
       aaudio_result_t error);
 
   // 仅回调线程使用。
-  void ConcealGap(float* output, int32_t out_samples, int32_t copy_samples);
+  void ConcealGap(float* output, int32_t frames);
   void ApplyFadeIn();
   // AAudio 没有流音量控制，只能软件实现。仅回调线程使用。
   void ApplyGainAndClamp();
@@ -100,15 +100,12 @@ class AAudioAudioDriver : public AudioDriver {
   std::stack<float*> frames_unused_ = {};
   std::mutex frames_mutex_ = {};
 
-  // 欠载掩蔽：静音会在每个缺口的两侧都产生台阶，5.3ms 一个块相当于
-  // ~187Hz 的咔哒声列。仅回调线程使用。
+  // Fade around underruns rather than repeating short blocks. Callback only.
   std::vector<float> last_block_;
   bool last_block_valid_ = false;
   // last_block_ 已交给设备的帧数。回调大小若不恰好等于 channel_samples_，
   // 否则会丢音或重播。仅回调线程使用。
   uint32_t last_block_pos_ = channel_samples_;
-  uint32_t gap_blocks_ = 0;
-
   bool fade_in_pending_ = false;
 
   // 实时回调写入，recovery_thread_ 读取：只用 relaxed 原子量，
@@ -121,6 +118,8 @@ class AAudioAudioDriver : public AudioDriver {
   std::atomic<int32_t> stat_unexpected_frames_{0};
   // 降混超出满刻度的样本数。
   std::atomic<uint64_t> stat_clipped_{0};
+  std::atomic<float> stat_source_peak_{0.0f};
+  std::atomic<float> stat_output_peak_{0.0f};
   void LogAndResetStats();
 
   // 每驱动音量（XMP）：其他线程写，回调读。

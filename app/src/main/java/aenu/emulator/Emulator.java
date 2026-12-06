@@ -165,4 +165,8 @@ public class Emulator {
     // 3 saving, 4 restoring, 5 resuming
     public native int state_phase();
 
+    public native void set_performance_osd(boolean enabled,int position);
+    public native void set_performance_temperatures(float cpu_celsius,
+                                                    float gpu_celsius);
+
 }

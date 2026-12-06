@@ -55,6 +55,7 @@ device_dir = "/data/local/tmp/ax360e_run_test"
 # The Catch2 test executables that `xenia-build.py test` runs on the host.
 DEFAULT_TEST_TARGETS = [
     "xenia-base-tests",
+    "xenia-apu-tests",
     "xenia-cpu-tests",
     "xenia-kernel-tests",
 ]
@@ -79,6 +80,7 @@ ABI_TO_ARCH = {
 SHIM_SOURCE = r"""
 #include <cstdint>
 #include <filesystem>
+#include <string>
 #include <string_view>
 
 namespace xe {
@@ -91,6 +93,15 @@ enum class SimpleMessageBoxType {
 
 bool InitializeAndroidSystemForApplicationContext() { return true; }
 void ShutdownAndroidSystem() {}
+std::string GetPlatformDescription() { return "Android test runner"; }
+
+namespace ui {
+struct CrashReport;
+class Window;
+bool ShowPlatformNativeCrashDialog(const CrashReport&, const Window*) {
+  return false;
+}
+}  // namespace ui
 
 void LaunchWebBrowser(const std::string_view) {}
 void LaunchFileExplorer(const std::filesystem::path&) {}

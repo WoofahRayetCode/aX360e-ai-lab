@@ -94,8 +94,8 @@
     <string name="es_logging_log_high_frequency_kernel_calls">Log High Frequency Kernel Calls</string>
     <string name="es_memory_scribble_heap_value">Scribble Heap Value</string>
     <string name="es_ui_font_size">Font Size</string>
-    <string name="es_ui_fps_overlay_position">Fps Overlay Position</string>
-    <string name="es_ui_show_fps_overlay">Show Fps Overlay</string>
+    <string name="es_ui_fps_overlay_position">Performance OSD Position</string>
+    <string name="es_ui_show_fps_overlay">Show Performance OSD</string>
     <string name="es_ui_window_size_x">Window Size X</string>
     <string name="es_ui_window_size_y">Window Size Y</string>
     <string name="es_video_custom_internal_display_resolution_x">Custom Internal Display Resolution X</string>
@@ -155,8 +155,8 @@
     <string name="es_hint_storage_mount_memory_unit">Enable memory unit (MU) mount</string>
     <string name="es_hint_ui_custom_font_path">Allows user to load custom font and use it instead of default one.</string>
     <string name="es_hint_ui_font_size">Allows user to set custom font size.</string>
-    <string name="es_hint_ui_fps_overlay_position">Position of the FPS overlay: 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right.</string>
-    <string name="es_hint_ui_show_fps_overlay">Show a frame rate overlay drawn with ImGui.</string>
+    <string name="es_hint_ui_fps_overlay_position">Choose a corner for the in-game performance OSD.</string>
+    <string name="es_hint_ui_show_fps_overlay">Show live guest FPS and frame time, frame-time history, emulator CPU and memory usage, and CPU/GPU temperatures.</string>
     <string name="es_hint_ui_window_size_x">Xenia window width</string>
     <string name="es_hint_ui_window_size_y">Xenia window height</string>
     <string name="es_hint_video_custom_internal_display_resolution_x">Custom width. See internal_display_resolution. Range 1-1920.</string>
@@ -270,6 +270,7 @@
     <string name="use_global_config">Use Global Config</string>
 
     <string name="settings">Settings</string>
+    <string name="ingame_settings_restart_notice">The performance OSD applies on return. Most other changes require restarting the game.</string>
 
 
     <string name="gratitude_content">Thanks Ruban for all the ICONS\n\n

@@ -5,9 +5,11 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.HardwarePropertiesManager;
 import android.os.Message;
 import android.os.ParcelFileDescriptor;
 import android.preference.PreferenceManager;
@@ -150,6 +152,48 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     boolean started=false;
     Dialog delay_dialog=null;
     String game_uri=null;
+    String config_path=null;
+    boolean apply_settings_after_return=false;
+    static final long PERFORMANCE_TEMP_POLL_MS=2000;
+    final Handler performance_handler=new Handler();
+    final Runnable performance_temp_poll=new Runnable(){
+        @Override
+        public void run(){
+            if(started&&Emulator.get!=null&&!quitting){
+                HardwarePropertiesManager hardware=
+                        (HardwarePropertiesManager)getSystemService(
+                                Context.HARDWARE_PROPERTIES_SERVICE);
+                if(hardware!=null){
+                    try{
+                        Emulator.get.set_performance_temperatures(
+                                hottest_temperature(hardware.getDeviceTemperatures(
+                                        HardwarePropertiesManager.DEVICE_TEMPERATURE_CPU,
+                                        HardwarePropertiesManager.TEMPERATURE_CURRENT)),
+                                hottest_temperature(hardware.getDeviceTemperatures(
+                                        HardwarePropertiesManager.DEVICE_TEMPERATURE_GPU,
+                                        HardwarePropertiesManager.TEMPERATURE_CURRENT)));
+                    }catch(SecurityException e){
+                        // Thermal telemetry is privileged on many Android
+                        // builds. Keep the rest of the OSD and emulator alive.
+                        Emulator.get.set_performance_temperatures(0,0);
+                    }
+                }
+            }
+            if(!quitting)
+                performance_handler.postDelayed(this,PERFORMANCE_TEMP_POLL_MS);
+        }
+    };
+
+    static float hottest_temperature(float[] temperatures){
+        float hottest=0;
+        if(temperatures!=null){
+            for(float temperature:temperatures){
+                if(!Float.isNaN(temperature))
+                    hottest=Math.max(hottest,temperature);
+            }
+        }
+        return hottest;
+    }
     final Handler delay_on_create=new Handler(new Handler.Callback(){
         @Override
         public boolean handleMessage(@NonNull Message msg) {
@@ -166,7 +210,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     void on_create(){
         game_uri=getIntent().getStringExtra(EXTRA_GAME_URI);
         aenu.emulator.Emulator.Path path=aenu.emulator.Emulator.Path.from(game_uri,-1);
-        String config_path=getIntent().getStringExtra(EXTRA_CONFIG_PATH);
+        config_path=getIntent().getStringExtra(EXTRA_CONFIG_PATH);
         if(config_path==null) config_path=Application.get_global_config_file().getAbsolutePath();
 
         Emulator.get.setup_context(this);
@@ -207,6 +251,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     @Override
     protected void onCreate(android.os.Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Utils.enable_fullscreen(getWindow());
         if(!Application.should_delay_load()){
             on_create();
             return;
@@ -352,7 +397,9 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         sync_pause();
 
         AlertDialog.Builder ab=new AlertDialog.Builder(this);
-        ab.setItems(new CharSequence[]{getString(R.string.save_state),getString(R.string.load_state),getString(R.string.quit)}, new DialogInterface.OnClickListener(){
+        ab.setItems(new CharSequence[]{getString(R.string.save_state),
+                getString(R.string.load_state),getString(R.string.settings),
+                getString(R.string.quit)}, new DialogInterface.OnClickListener(){
             @Override
             public void onClick(DialogInterface p1, int which)
             {
@@ -360,6 +407,15 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                     show_slot_picker(which==0);
                 }
                 else if(which==2){
+                    Intent intent=new Intent(EmulatorActivity.this,EmulatorSettings.class);
+                    intent.putExtra(EmulatorSettings.EXTRA_CONFIG_PATH,config_path);
+                    apply_settings_after_return=true;
+                    startActivity(intent);
+                    Toast.makeText(EmulatorActivity.this,
+                            R.string.ingame_settings_restart_notice,
+                            Toast.LENGTH_SHORT).show();
+                }
+                else if(which==3){
                     quitting=true;
                     finish();
                 }
@@ -545,13 +601,40 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     protected void onStart()
     {
         super.onStart();
+        Utils.enable_fullscreen(getWindow());
         android.util.Log.d(TAG_PAUSE,"activity start");
         // Mirror of onStop: the lifecycle owner clears here, but the SURFACE
         // owner keeps the pause until surfaceCreated - never resume into a
         // swapchain that does not exist yet, and never run the game behind
         // an open menu.
         owner_background=false;
+        performance_handler.removeCallbacks(performance_temp_poll);
+        performance_handler.post(performance_temp_poll);
+        if(apply_settings_after_return&&started){
+            apply_settings_after_return=false;
+            apply_performance_osd_from_config();
+        }
         sync_pause();
+    }
+
+    void apply_performance_osd_from_config(){
+        if(Emulator.get==null||config_path==null) return;
+        try{
+            Emulator.Config config=Emulator.Config.open_config_file(config_path);
+            boolean enabled=Boolean.parseBoolean(
+                    config.load_config_entry("UI|show_fps_overlay"));
+            int position;
+            try{
+                position=Integer.parseInt(
+                        config.load_config_entry("UI|fps_overlay_position"));
+            }catch(NumberFormatException e){
+                position=0;
+            }
+            config.close_config_file();
+            Emulator.get.set_performance_osd(enabled,position);
+        }catch(Emulator.ConfigFileException e){
+            Log.e("EmulatorActivity","Unable to apply settings: "+e);
+        }
     }
 
     @Override
@@ -563,6 +646,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         // (home / app switch / screen off) - audio must not keep playing in
         // the background.
         owner_background=true;
+        performance_handler.removeCallbacks(performance_temp_poll);
         sync_pause();
     }
 
@@ -571,6 +655,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     {
         super.onWindowFocusChanged(hasFocus);
         if(hasFocus){
+            Utils.enable_fullscreen(getWindow());
             android.util.Log.d(TAG_PAUSE,"focus gained");
             // Focus back: cancel any pending focus-pause and resume if the
             // focus loss was the only pause owner.
@@ -595,6 +680,7 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
     protected void onDestroy()
     {
         super.onDestroy();
+        performance_handler.removeCallbacks(performance_temp_poll);
         RumbleManager.stop();
         if(g_activity==this) g_activity=null;
         System.exit(0);

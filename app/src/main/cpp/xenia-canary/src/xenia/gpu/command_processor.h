@@ -181,6 +181,9 @@ class CommandProcessor {
   void InitializeRingBuffer(uint32_t ptr, uint32_t size_log2);
   void EnableReadPointerWriteBack(uint32_t ptr, uint32_t block_size_log2);
   void DisableReadPointerWriteBack() { read_ptr_writeback_ptr_ = 0; }
+  uint32_t read_pointer_index() const {
+    return published_read_ptr_index_.load(std::memory_order_acquire);
+  }
   // Stops executing the ring buffer of a terminated title, which may be stuck
   // waiting for memory its threads would have written, and resets it for the
   // next title.
@@ -628,6 +631,7 @@ class CommandProcessor {
   uint32_t primary_buffer_size_ = 0;
 
   uint32_t read_ptr_index_ = 0;
+  std::atomic<uint32_t> published_read_ptr_index_{0};
   uint32_t read_ptr_update_freq_ = 0;
   uint32_t read_ptr_writeback_ptr_ = 0;
 

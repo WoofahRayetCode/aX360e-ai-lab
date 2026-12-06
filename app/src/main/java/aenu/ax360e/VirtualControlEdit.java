@@ -63,7 +63,7 @@ public class VirtualControlEdit extends Activity implements View.OnTouchListener
         );*/
 
         d.findViewById(R.id.virtual_pad_reset).setOnClickListener(v->{
-            vc.load_config(vc.default_config());
+            vc.load_default_config();
             vc.invalidate();
             d.dismiss();
         });

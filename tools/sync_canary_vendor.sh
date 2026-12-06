@@ -12,6 +12,10 @@ fi
 canary_ref="${1:-b18fd867d33a3045a7611fc222a9baca85982454}"
 patch_path="${2:-$root/patches/canary-android-b18fd867.patch}"
 edge_patch_path="${3:-$root/patches/xenia-edge-selected.patch}"
+fma_patch_path="${4:-$root/patches/n3-fma.patch}"
+gpu_patch_path="${5:-$root/patches/n3-gpu-progress.patch}"
+mali_patch_path="${6:-$root/patches/n3-mali-diagnostics.patch}"
+audio_patch_path="${7:-$root/patches/n3-audio.patch}"
 vendor_dir="$root/app/src/main/cpp/xenia-canary"
 
 if [[ ! "$canary_ref" =~ ^[0-9a-f]{40}$ ]]; then
@@ -20,12 +24,32 @@ if [[ ! "$canary_ref" =~ ^[0-9a-f]{40}$ ]]; then
 fi
 patch_path="$(realpath "$patch_path")"
 edge_patch_path="$(realpath "$edge_patch_path")"
+fma_patch_path="$(realpath "$fma_patch_path")"
+gpu_patch_path="$(realpath "$gpu_patch_path")"
+mali_patch_path="$(realpath "$mali_patch_path")"
+audio_patch_path="$(realpath "$audio_patch_path")"
 if [[ ! -f "$patch_path" ]]; then
   echo "Patch does not exist: $patch_path" >&2
   exit 1
 fi
 if [[ ! -f "$edge_patch_path" ]]; then
   echo "Edge patch does not exist: $edge_patch_path" >&2
+  exit 1
+fi
+if [[ ! -f "$fma_patch_path" ]]; then
+  echo "FMA patch does not exist: $fma_patch_path" >&2
+  exit 1
+fi
+if [[ ! -f "$gpu_patch_path" ]]; then
+  echo "GPU progress patch does not exist: $gpu_patch_path" >&2
+  exit 1
+fi
+if [[ ! -f "$mali_patch_path" ]]; then
+  echo "Mali diagnostics patch does not exist: $mali_patch_path" >&2
+  exit 1
+fi
+if [[ ! -f "$audio_patch_path" ]]; then
+  echo "Audio patch does not exist: $audio_patch_path" >&2
   exit 1
 fi
 
@@ -42,7 +66,8 @@ fi
 
 patch_applied=false
 temporary_canary_apply=false
-trap 'if "$temporary_canary_apply"; then git -C "$source_dir" apply --reverse "$patch_path"; fi' EXIT
+temporary_edge_apply=false
+trap 'if "$temporary_edge_apply"; then git -C "$source_dir" apply --reverse "$edge_patch_path"; fi; if "$temporary_canary_apply"; then git -C "$source_dir" apply --reverse "$patch_path"; fi' EXIT
 if [[ "$(git -C "$source_dir" rev-parse --verify HEAD 2>/dev/null || true)" \
       == "$canary_ref" ]] &&
    git -C "$source_dir" apply --reverse --check "$patch_path" \
@@ -79,15 +104,50 @@ if git -C "$source_dir" apply --reverse --check "$edge_patch_path" \
   echo "Selected Edge patch is already applied to $canary_ref"
 else
   git -C "$source_dir" apply --check "$edge_patch_path"
-  if "$check_only"; then
-    echo "Canary and Edge patch checks passed for $canary_ref"
-    exit 0
-  fi
   git -C "$source_dir" apply "$edge_patch_path"
+  if "$check_only"; then
+    temporary_edge_apply=true
+  fi
 fi
 
+if git -C "$source_dir" apply --reverse --check "$fma_patch_path" \
+    >/dev/null 2>&1; then
+  echo "FMA patch is already applied to $canary_ref"
+else
+  git -C "$source_dir" apply --check "$fma_patch_path"
+  if ! "$check_only"; then
+    git -C "$source_dir" apply "$fma_patch_path"
+  fi
+fi
+if git -C "$source_dir" apply --reverse --check "$gpu_patch_path" \
+    >/dev/null 2>&1; then
+  echo "GPU progress patch is already applied to $canary_ref"
+else
+  git -C "$source_dir" apply --check "$gpu_patch_path"
+  if ! "$check_only"; then
+    git -C "$source_dir" apply "$gpu_patch_path"
+  fi
+fi
+if git -C "$source_dir" apply --reverse --check "$mali_patch_path" \
+    >/dev/null 2>&1; then
+  echo "Mali diagnostics patch is already applied to $canary_ref"
+else
+  git -C "$source_dir" apply --check "$mali_patch_path"
+  if ! "$check_only"; then
+    git -C "$source_dir" apply "$mali_patch_path"
+  fi
+fi
+if git -C "$source_dir" apply --reverse --check "$audio_patch_path" \
+    >/dev/null 2>&1; then
+  echo "Audio patch is already applied to $canary_ref"
+else
+  git -C "$source_dir" apply --check "$audio_patch_path"
+  if ! "$check_only"; then
+    git -C "$source_dir" apply "$audio_patch_path"
+  fi
+fi
 if "$check_only"; then
-  echo "Canary and Edge patches are reproducible for $canary_ref"
+  echo "Canary, Edge, FMA, GPU progress, Mali diagnostics and audio patch checks passed for $canary_ref"
   exit 0
 fi
 

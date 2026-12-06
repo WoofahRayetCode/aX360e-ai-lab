@@ -740,6 +740,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
                 : register_file_->values[poll_reg_addr];
 
   bool matched = false;
+  uint32_t wait_checks = 0;
+  auto wait_started = std::chrono::steady_clock::now();
+  bool wait_reported = false;
 
   do {
     uint32_t value = value_ref;
@@ -757,6 +760,14 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
     matched = MatchValueAndRef(value & mask, ref, wait_info);
 
     if (!matched) {
+      if (!wait_reported && (wait >= 0x100 || (++wait_checks & 0x3FF) == 0) &&
+          std::chrono::steady_clock::now() - wait_started >=
+              std::chrono::seconds(2)) {
+        XELOGW("GPU WAIT_REG_MEM stalled: info={:08X} addr={:08X} "
+               "value={:08X} ref={:08X} mask={:08X}",
+               wait_info, poll_reg_addr, value, ref, mask);
+        wait_reported = true;
+      }
       // Wait.
       if (wait >= 0x100) {
         PrepareForWait();
@@ -1440,12 +1451,26 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
   // chiplets l3
   reader_.BeginPrefetchedRead<swcache::PrefetchTag::Level2>(
       GetCurrentRingReadCount());
+  uint32_t last_writeback_index = read_index;
   do {
     if (!COMMAND_PROCESSOR::ExecutePacket()) {
       // This probably should be fatal - but we're going to continue anyways.
       XELOGE("**** PRIMARY RINGBUFFER: Failed to execute packet.");
       assert_always();
       break;
+    }
+    // Publish completed primary packets, including progress within a batch.
+    // Inspired by the RPTR investigation in DEGROUCHO/xendroid-mali.
+    const uint32_t current_index = reader_.read_offset() / sizeof(uint32_t);
+    published_read_ptr_index_.store(current_index, std::memory_order_release);
+    const uint32_t capacity = primary_buffer_size_ / sizeof(uint32_t);
+    const uint32_t elapsed =
+        (current_index + capacity - last_writeback_index) % capacity;
+    const uint32_t interval = read_ptr_update_freq_ ? read_ptr_update_freq_ : 1;
+    if (read_ptr_writeback_ptr_ && elapsed >= interval) {
+      xe::store_and_swap<uint32_t>(
+          memory_->TranslatePhysical(read_ptr_writeback_ptr_), current_index);
+      last_writeback_index = current_index;
     }
   } while (reader_.read_count() && !abort_ring_buffer_);
 

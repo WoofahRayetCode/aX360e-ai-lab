@@ -11,6 +11,7 @@
 #define XENIA_APU_AUDIO_SYSTEM_H_
 
 #include <atomic>
+#include <cstdint>
 
 #include "xenia/base/mutex.h"
 #include "xenia/base/threading.h"
@@ -32,6 +33,31 @@ class AudioSystem {
   static constexpr size_t kMaximumQueuedFrames = 64;
   static constexpr uint32_t kAudioPumpInterval = 5333u;
   static constexpr uint32_t kAudioIntervalSlack = 400u;
+  static constexpr uint32_t kAudioPrimingFrames = 8;
+
+  // Prime a bounded lead buffer, then keep the original cadence after a delay
+  // while bounding catch-up to four callbacks.
+  static constexpr uint64_t NextAudioPumpDeadline(uint64_t deadline,
+                                                   uint64_t now,
+                                                   uint64_t interval,
+                                                   uint32_t priming_frames = 0) {
+    if (priming_frames > 1) {
+      return now;
+    }
+    if (priming_frames == 1) {
+      return now + interval;
+    }
+    if (!deadline) {
+      return now + interval;
+    }
+    constexpr uint64_t kCatchUpIntervals = 3;
+    const uint64_t max_lag =
+        interval > UINT64_MAX / kCatchUpIntervals
+            ? UINT64_MAX
+            : interval * kCatchUpIntervals;
+    const uint64_t oldest = now > max_lag ? now - max_lag : 0;
+    return (deadline > oldest ? deadline : oldest) + interval;
+  }
 
   virtual ~AudioSystem();
 
@@ -93,6 +119,7 @@ class AudioSystem {
     uint32_t callback;
     uint32_t callback_arg;
     uint32_t wrapped_callback_arg;
+    uint32_t priming_frames;
     bool in_use;
     std::mutex lock;
   } clients_[kMaximumClientCount];

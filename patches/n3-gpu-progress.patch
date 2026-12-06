@@ -1,0 +1,129 @@
+diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
+index f835bc49a..1aae461a7 100644
+--- a/src/xenia/gpu/command_processor.cc
++++ b/src/xenia/gpu/command_processor.cc
+@@ -426,6 +426,8 @@ void CommandProcessor::WorkerThreadMain() {
+     // (读档后 guest 内存已是存档时刻内容,旧缓存会导致画面缺失/黑屏)。
+     OnPrimaryBufferBegin();
+     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
++    published_read_ptr_index_.store(read_ptr_index_,
++                                    std::memory_order_release);
+ 
+     // TODO(benvanik): use reader->Read_update_freq_ and only issue after moving
+     //     that many indices.
+@@ -505,6 +507,7 @@ bool CommandProcessor::Restore(ByteStream* stream) {
+   primary_buffer_ptr_ = stream->Read<uint32_t>();
+   primary_buffer_size_ = stream->Read<uint32_t>();
+   read_ptr_index_ = stream->Read<uint32_t>();
++  published_read_ptr_index_.store(read_ptr_index_, std::memory_order_release);
+   read_ptr_update_freq_ = stream->Read<uint32_t>();
+   read_ptr_writeback_ptr_ = stream->Read<uint32_t>();
+   write_ptr_index_.store(stream->Read<uint32_t>());
+@@ -546,6 +549,7 @@ void CommandProcessor::ShutdownContext() {
+ 
+ void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
+   read_ptr_index_ = 0;
++  published_read_ptr_index_.store(0, std::memory_order_release);
+   // A title launched after another one starts with a fresh ring buffer.
+   write_ptr_index_ = 0;
+   primary_buffer_ptr_ = ptr;
+@@ -558,6 +562,7 @@ void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
+ void CommandProcessor::ResetRingBuffer() {
+   auto reset = [this]() {
+     read_ptr_index_ = 0;
++    published_read_ptr_index_.store(0, std::memory_order_release);
+     write_ptr_index_ = 0;
+     read_ptr_writeback_ptr_ = 0;
+     abort_ring_buffer_ = false;
+diff --git a/src/xenia/gpu/command_processor.h b/src/xenia/gpu/command_processor.h
+index afc638bac..a0939e0f2 100644
+--- a/src/xenia/gpu/command_processor.h
++++ b/src/xenia/gpu/command_processor.h
+@@ -181,6 +181,9 @@ class CommandProcessor {
+   void InitializeRingBuffer(uint32_t ptr, uint32_t size_log2);
+   void EnableReadPointerWriteBack(uint32_t ptr, uint32_t block_size_log2);
+   void DisableReadPointerWriteBack() { read_ptr_writeback_ptr_ = 0; }
++  uint32_t read_pointer_index() const {
++    return published_read_ptr_index_.load(std::memory_order_acquire);
++  }
+   // Stops executing the ring buffer of a terminated title, which may be stuck
+   // waiting for memory its threads would have written, and resets it for the
+   // next title.
+@@ -628,6 +631,7 @@ class CommandProcessor {
+   uint32_t primary_buffer_size_ = 0;
+ 
+   uint32_t read_ptr_index_ = 0;
++  std::atomic<uint32_t> published_read_ptr_index_{0};
+   uint32_t read_ptr_update_freq_ = 0;
+   uint32_t read_ptr_writeback_ptr_ = 0;
+ 
+diff --git a/src/xenia/gpu/graphics_system.cc b/src/xenia/gpu/graphics_system.cc
+index 2f832bb70..64c304544 100644
+--- a/src/xenia/gpu/graphics_system.cc
++++ b/src/xenia/gpu/graphics_system.cc
+@@ -439,6 +439,8 @@ uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
+   uint32_t r = (addr & 0xFFFF) / 4;
+ 
+   switch (r) {
++    case 0x01C4:  // CP_RB_RPTR
++      return command_processor_->read_pointer_index();
+     case 0x0F00:  // RB_EDRAM_TIMING
+       return 0x08100748;
+     case 0x0F01:  // RB_BC_CONTROL
+diff --git a/src/xenia/gpu/pm4_command_processor_implement.h b/src/xenia/gpu/pm4_command_processor_implement.h
+index 62e2633b0..ba63b3204 100644
+--- a/src/xenia/gpu/pm4_command_processor_implement.h
++++ b/src/xenia/gpu/pm4_command_processor_implement.h
+@@ -740,6 +740,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+                 : register_file_->values[poll_reg_addr];
+ 
+   bool matched = false;
++  uint32_t wait_checks = 0;
++  auto wait_started = std::chrono::steady_clock::now();
++  bool wait_reported = false;
+ 
+   do {
+     uint32_t value = value_ref;
+@@ -757,6 +760,14 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
+     matched = MatchValueAndRef(value & mask, ref, wait_info);
+ 
+     if (!matched) {
++      if (!wait_reported && (wait >= 0x100 || (++wait_checks & 0x3FF) == 0) &&
++          std::chrono::steady_clock::now() - wait_started >=
++              std::chrono::seconds(2)) {
++        XELOGW("GPU WAIT_REG_MEM stalled: info={:08X} addr={:08X} "
++               "value={:08X} ref={:08X} mask={:08X}",
++               wait_info, poll_reg_addr, value, ref, mask);
++        wait_reported = true;
++      }
+       // Wait.
+       if (wait >= 0x100) {
+         PrepareForWait();
+@@ -1440,6 +1451,7 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
+   // chiplets l3
+   reader_.BeginPrefetchedRead<swcache::PrefetchTag::Level2>(
+       GetCurrentRingReadCount());
++  uint32_t last_writeback_index = read_index;
+   do {
+     if (!COMMAND_PROCESSOR::ExecutePacket()) {
+       // This probably should be fatal - but we're going to continue anyways.
+@@ -1447,6 +1459,19 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
+       assert_always();
+       break;
+     }
++    // Publish completed primary packets, including progress within a batch.
++    // Inspired by the RPTR investigation in DEGROUCHO/xendroid-mali.
++    const uint32_t current_index = reader_.read_offset() / sizeof(uint32_t);
++    published_read_ptr_index_.store(current_index, std::memory_order_release);
++    const uint32_t capacity = primary_buffer_size_ / sizeof(uint32_t);
++    const uint32_t elapsed =
++        (current_index + capacity - last_writeback_index) % capacity;
++    const uint32_t interval = read_ptr_update_freq_ ? read_ptr_update_freq_ : 1;
++    if (read_ptr_writeback_ptr_ && elapsed >= interval) {
++      xe::store_and_swap<uint32_t>(
++          memory_->TranslatePhysical(read_ptr_writeback_ptr_), current_index);
++      last_writeback_index = current_index;
++    }
+   } while (reader_.read_count() && !abort_ring_buffer_);
+ 
+   COMMAND_PROCESSOR::OnPrimaryBufferEnd();

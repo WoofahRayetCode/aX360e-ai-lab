@@ -75,6 +75,11 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
 
   void ClearDialogs();
   void EnableNotifications(bool enable) { are_notifications_enabled_ = enable; }
+  void SetPerformanceOverlayEnabled(bool enabled, int position);
+  void SetPerformanceTemperatures(float cpu_celsius, float gpu_celsius) {
+    performance_cpu_celsius_ = cpu_celsius;
+    performance_gpu_celsius_ = gpu_celsius;
+  }
 
   std::unique_ptr<ImmediateTexture> LoadImGuiIcon(
       std::span<const uint8_t> data);
@@ -151,8 +156,8 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   // overlay is enabled even without any dialogs or notifications.
   void AttachToPresenterIfNeeded();
   void DetachFromPresenterIfUnused();
-  // Small non-interactive overlay showing the current frame rate.
-  void DrawFpsOverlay(ImGuiIO& io);
+  // Non-interactive overlay showing guest performance and host process usage.
+  void DrawPerformanceOverlay(ImGuiIO& io);
 
   std::optional<ImGuiKey> VirtualKeyToImGuiKey(VirtualKey vkey);
 
@@ -201,6 +206,8 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   uint64_t last_frame_time_ticks_;
 
   bool are_notifications_enabled_ = true;
+  float performance_cpu_celsius_ = 0.0f;
+  float performance_gpu_celsius_ = 0.0f;
 
   float font_size_ = 0.0f;
 

@@ -15,6 +15,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -205,6 +206,144 @@ TEST_CASE("MUL_SUB_F64", "[arithmetic]") {
         ctx->f[6] = 25.0;
       },
       [](PPCContext* ctx) { REQUIRE(ctx->f[3] == 0.0); });
+}
+
+TEST_CASE("NEGATED_FMA_F64", "[arithmetic][n3-fma]") {
+  for (bool subtract : {false, true}) {
+    TestFunction test([subtract](HIRBuilder& b) {
+      auto a = LoadFPR(b, 4);
+      auto c = LoadFPR(b, 5);
+      auto addend = LoadFPR(b, 6);
+      StoreFPR(b, 3, subtract ? b.MulSub(a, c, addend, true)
+                              : b.MulAdd(a, c, addend, true));
+      b.Return();
+    });
+    test.Run(
+        [](PPCContext* ctx) {
+          ctx->f[4] = 2.0;
+          ctx->f[5] = 3.0;
+          ctx->f[6] = 4.0;
+        },
+        [subtract](PPCContext* ctx) {
+          REQUIRE(ctx->f[3] == (subtract ? -2.0 : -10.0));
+        });
+    test.Run(
+        [subtract](PPCContext* ctx) {
+          ctx->f[4] = 0.0;
+          ctx->f[5] = 1.0;
+          ctx->f[6] = subtract ? 0.0 : -0.0;
+        },
+        [](PPCContext* ctx) {
+          REQUIRE(ctx->f[3] == 0.0);
+          REQUIRE(std::signbit(ctx->f[3]));
+        });
+    test.Run(
+        [](PPCContext* ctx) {
+          ctx->f[4] = 1.0;
+          ctx->f[5] = std::bit_cast<double>(uint64_t{0x7ff8000000000002});
+          ctx->f[6] = std::bit_cast<double>(uint64_t{0xfff0000000000003});
+        },
+        [](PPCContext* ctx) {
+          REQUIRE(std::bit_cast<uint64_t>(ctx->f[3]) ==
+                  uint64_t{0xfff8000000000003});
+        });
+    test.Run(
+        [](PPCContext* ctx) {
+          ctx->f[4] = 0.0;
+          ctx->f[5] = std::numeric_limits<double>::infinity();
+          ctx->f[6] = 1.0;
+        },
+        [](PPCContext* ctx) {
+          REQUIRE(std::bit_cast<uint64_t>(ctx->f[3]) ==
+                  uint64_t{0x7ff8000000000000});
+        });
+  }
+}
+
+#if XE_ARCH_ARM64
+TEST_CASE("NEGATED_FMA_F32", "[arithmetic][n3-fma]") {
+  TestFunction test([](HIRBuilder& b) {
+    auto a = b.Cast(b.Truncate(LoadGPR(b, 4), INT32_TYPE), FLOAT32_TYPE);
+    auto c = b.Cast(b.Truncate(LoadGPR(b, 5), INT32_TYPE), FLOAT32_TYPE);
+    auto addend = b.Cast(b.Truncate(LoadGPR(b, 6), INT32_TYPE), FLOAT32_TYPE);
+    auto result = b.MulAdd(a, c, addend, true);
+    StoreGPR(b, 3, b.ZeroExtend(b.Cast(result, INT32_TYPE), INT64_TYPE));
+    b.Return();
+  });
+  test.Run(
+      [](PPCContext* ctx) {
+        ctx->r[4] = 0x40000000;
+        ctx->r[5] = 0x40400000;
+        ctx->r[6] = 0x40800000;
+      },
+      [](PPCContext* ctx) { REQUIRE(ctx->r[3] == 0xc1200000); });
+  test.Run(
+      [](PPCContext* ctx) {
+        ctx->r[4] = 0x3f800000;
+        ctx->r[5] = 0x7fc00002;
+        ctx->r[6] = 0xff800003;
+      },
+      [](PPCContext* ctx) { REQUIRE(ctx->r[3] == 0xffc00003); });
+}
+
+TEST_CASE("FMA_NAN_ORDER_A64", "[arithmetic][n3-fma]") {
+  TestFunction scalar([](HIRBuilder& b) {
+    StoreFPR(b, 3, b.MulAdd(LoadFPR(b, 4), LoadFPR(b, 5), LoadFPR(b, 6)));
+    b.Return();
+  });
+  scalar.Run(
+      [](PPCContext* ctx) {
+        ctx->f[4] = 1.0;
+        ctx->f[5] = std::bit_cast<double>(uint64_t{0x7ff8000000000002});
+        ctx->f[6] = std::bit_cast<double>(uint64_t{0xfff0000000000003});
+      },
+      [](PPCContext* ctx) {
+        REQUIRE(std::bit_cast<uint64_t>(ctx->f[3]) ==
+                uint64_t{0xfff8000000000003});
+      });
+
+  TestFunction vector([](HIRBuilder& b) {
+    StoreVR(b, 3, b.MulAdd(LoadVR(b, 4), LoadVR(b, 5), LoadVR(b, 6)));
+    b.Return();
+  });
+  vector.Run(
+      [](PPCContext* ctx) {
+        ctx->v[4] = vec128f(1.0f);
+        ctx->v[5] = vec128f(1.0f);
+        ctx->v[6] = vec128f(1.0f);
+        ctx->v[5].u32[0] = 0x7fc00002;
+        ctx->v[6].u32[0] = 0xff800003;
+      },
+      [](PPCContext* ctx) { REQUIRE(ctx->v[3].u32[0] == 0xffc00003); });
+}
+#endif
+
+TEST_CASE("NEGATED_FMA_V128", "[arithmetic][n3-fma]") {
+  for (bool subtract : {false, true}) {
+    TestFunction test([subtract](HIRBuilder& b) {
+      auto a = LoadVR(b, 4);
+      auto c = LoadVR(b, 5);
+      auto addend = LoadVR(b, 6);
+      StoreVR(b, 3, subtract ? b.MulSub(a, c, addend, true)
+                             : b.MulAdd(a, c, addend, true));
+      b.Return();
+    });
+    test.Run(
+        [subtract](PPCContext* ctx) {
+          ctx->v[4] = vec128f(2.0f, 0.0f, 1.0f, 1.0f);
+          ctx->v[5] = vec128f(3.0f, 1.0f, 1.0f, 1.0f);
+          ctx->v[6] = vec128f(4.0f, subtract ? 0.0f : -0.0f, 1.0f, 1.0f);
+          ctx->v[5].u32[2] = 0x7fc00002;
+          ctx->v[6].u32[2] = 0xff800003;
+          ctx->v[4].u32[3] = 0x7f800004;
+        },
+        [subtract](PPCContext* ctx) {
+          REQUIRE(ctx->v[3].f32[0] == (subtract ? -2.0f : -10.0f));
+          REQUIRE(ctx->v[3].u32[1] == 0x80000000);
+          REQUIRE(ctx->v[3].u32[2] == 0xffc00003);
+          REQUIRE(ctx->v[3].u32[3] == 0x7fc00004);
+        });
+  }
 }
 
 // ============================================================================

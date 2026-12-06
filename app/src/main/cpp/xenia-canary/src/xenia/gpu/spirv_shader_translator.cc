@@ -1442,12 +1442,14 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
     }
   }
   if (clip_distance_count > 0) {
+    builder_->addCapability(spv::CapabilityClipDistance);
     output_per_vertex_clip_distance_member_index_ =
         static_cast<unsigned int>(struct_per_vertex_members.size());
     struct_per_vertex_members.push_back(builder_->makeArrayType(
         type_float_, builder_->makeUintConstant(clip_distance_count), 0));
   }
   if (cull_distance_count > 0) {
+    builder_->addCapability(spv::CapabilityCullDistance);
     output_per_vertex_cull_distance_member_index_ =
         static_cast<unsigned int>(struct_per_vertex_members.size());
     struct_per_vertex_members.push_back(builder_->makeArrayType(
@@ -2108,7 +2110,8 @@ void SpirvShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
   // Apply vertex killing requested via the kill flag (oPts.z) - bits 0:30 of
   // the value being non-zero kills. Done after the NDC transform since the kill
   // cull distance is just a flag and the position is about to be written.
-  if (current_shader().writes_point_size_edge_flag_kill_vertex() & 0b100) {
+  if ((current_shader().writes_point_size_edge_flag_kill_vertex() & 0b100) &&
+      !shader_modification.vertex.ignore_vertex_kill) {
     assert_true(var_main_point_size_edge_flag_kill_vertex_ != spv::NoResult);
     id_vector_temp_.clear();
     // Z vector component.
