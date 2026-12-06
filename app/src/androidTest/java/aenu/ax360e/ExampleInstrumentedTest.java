@@ -21,6 +21,6 @@ public class ExampleInstrumentedTest {
     public void useAppContext() {
         // Context of the app under test.
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertEquals("aenu.ax360e", appContext.getPackageName());
+        assertEquals("io.github.woofahrayetcode.ax360e.debug", appContext.getPackageName());
     }
 }

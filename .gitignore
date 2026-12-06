@@ -13,13 +13,13 @@ sv.py
 app/src/main/lib/
 app/src/main/libs/
 
-aps3e.keystore
-aps3e.jks
-app/build.gradle
+*.keystore
+*.jks
+local-signing.properties
+app/keystore/
 app/release/
 app/.cxx/
 app/src/main/cpp/bin/
-app/build.gradle
 
 # ==============================================================================
 # Misc system junk

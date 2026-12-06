@@ -2,41 +2,62 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+def signingValues = [
+        storeFile    : System.getenv("AX360E_KEYSTORE_FILE"),
+        storePassword: System.getenv("AX360E_KEYSTORE_PASSWORD"),
+        keyAlias     : System.getenv("AX360E_KEY_ALIAS"),
+        keyPassword  : System.getenv("AX360E_KEY_PASSWORD")
+]
+def releaseSigningReady = signingValues.values().every {
+    it != null && !it.trim().isEmpty()
+}
+
 android {
     namespace 'aenu.ax360e'
     compileSdk 35
+    ndkVersion "27.0.12077973"
 
     defaultConfig {
-        applicationId "aenu.ax360e.free"
+        applicationId "io.github.woofahrayetcode.ax360e"
         minSdk 28
         targetSdk 35
-        versionCode 14
-        versionName "0.14"
+        versionCode 121001
+        versionName "1.21.0-ai.1"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
         externalNativeBuild {
             cmake {
                 abiFilters 'arm64-v8a'
-                cppFlags ''
-            }
-        }
-        sourceSets{
-            main {
-                //jniLibs.srcDirs = ['src/main/libs']
             }
         }
     }
-    signingConfigs {
 
+    signingConfigs {
+        if (releaseSigningReady) {
+            aiLabRelease {
+                storeFile file(signingValues.storeFile)
+                storePassword signingValues.storePassword
+                keyAlias signingValues.keyAlias
+                keyPassword signingValues.keyPassword
+            }
+        }
     }
+
     buildTypes {
+        debug {
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-debug"
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release
+            if (releaseSigningReady) {
+                signingConfig signingConfigs.aiLabRelease
+            }
         }
     }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11
@@ -44,30 +65,25 @@ android {
 
     externalNativeBuild {
         cmake {
-            //abiFilters 'arm64-v8a'
-            //cppFlags ''
             path file('src/main/cpp/CMakeLists.txt')
             version '3.22.1'
         }
     }
 
-    packaging{
+    packaging {
         jniLibs.useLegacyPackaging = true
     }
 }
 
 dependencies {
-implementation("com.google.android.gms:play-services-ads-api:24.6.0")
-implementation("com.google.android.gms:play-services-ads:24.6.0")
-implementation("com.google.android.ump:user-messaging-platform:2.1.0")
-
     implementation libs.appcompat
     implementation libs.material
     implementation libs.activity
     implementation libs.constraintlayout
     implementation libs.preference
+    implementation libs.swiperefreshlayout
+
     testImplementation libs.junit
     androidTestImplementation libs.ext.junit
     androidTestImplementation libs.espresso.core
-
 }

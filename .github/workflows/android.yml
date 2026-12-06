@@ -1,0 +1,153 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Install pinned Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          android_home="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager="$android_home/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager=$(find "$android_home/cmdline-tools" -type f \
+              -path '*/bin/sdkmanager' | sort -V | tail -1)
+          fi
+          test -x "$sdkmanager"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' \
+            "$android_home" "$android_home" >>"$GITHUB_ENV"
+          if ! yes | "$sdkmanager" --licenses >/dev/null; then
+            sdkmanager_status=${PIPESTATUS[1]}
+            test "$sdkmanager_status" -eq 0
+          fi
+          "$sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "cmake;3.22.1" \
+            "ndk;27.0.12077973"
+
+      - name: Build pinned shader toolchain
+        run: |
+          tools/build_host_shader_tools.sh "$RUNNER_TEMP/vulkan-tools"
+          echo "VULKAN_SDK=$RUNNER_TEMP/vulkan-tools" >>"$GITHUB_ENV"
+
+      - name: Run unit tests and build debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug \
+            --no-daemon --console=plain
+
+      - name: Verify debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          python3 tools/verify_apk.py \
+            --debug app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ax360e-ai-lab-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Restore release signing material
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AX360E_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.AX360E_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.AX360E_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.AX360E_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+          umask 077
+          keystore_file="$RUNNER_TEMP/ax360e-ai-lab.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode >"$keystore_file"
+          {
+            printf 'AX360E_KEYSTORE_FILE=%s\n' "$keystore_file"
+            printf 'AX360E_KEYSTORE_PASSWORD=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'AX360E_KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'AX360E_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
+          } >>"$GITHUB_ENV"
+
+      - name: Build and verify signed release APK
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease \
+            --no-daemon --console=plain
+          python3 tools/verify_apk.py \
+            --release app/build/outputs/apk/release/app-release.apk \
+            --tag "$GITHUB_REF_NAME"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk \
+            "dist/aX360e-AI-Lab-${GITHUB_REF_NAME}-arm64-v8a.apk"
+          sha256sum dist/*.apk >dist/SHA256SUMS
+
+      - name: Upload release assets
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ax360e-ai-lab-${{ github.ref_name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: ax360e-ai-lab-${{ github.ref_name }}
+          path: dist
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --generate-notes \
+              --title "aX360e AI Lab $GITHUB_REF_NAME" \
+              --prerelease
+          fi
