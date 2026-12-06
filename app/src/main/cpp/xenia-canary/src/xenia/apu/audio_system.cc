@@ -13,6 +13,7 @@
 
 #include "xenia/apu/apu_flags.h"
 #include "xenia/apu/audio_driver.h"
+#include "xenia/apu/nop_audio_driver.h"
 #include "xenia/apu/xma_decoder.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/byte_stream.h"
@@ -230,7 +231,7 @@ void AudioSystem::Shutdown() {
   worker_running_ = false;
   pending_work_event_->Set();
   if (worker_thread_) {
-    worker_thread_->Wait(0, 0, 0, nullptr);
+    worker_thread_->Wait(0, kernel::X_KPROCESSOR_MODE::KernelMode, 0, nullptr);
     worker_thread_.reset();
   }
 
@@ -241,10 +242,10 @@ void AudioSystem::Shutdown() {
     for (size_t i = 0; i < kMaximumClientCount; ++i) {
       if (clients_[i].in_use) {
         DestroyDriver(clients_[i].driver);
+        clients_[i].driver = nullptr;
         if (clients_[i].wrapped_callback_arg) {
           memory()->SystemHeapFree(clients_[i].wrapped_callback_arg);
         }
-        clients_[i].driver = nullptr;
         clients_[i].callback = 0;
         clients_[i].callback_arg = 0;
         clients_[i].wrapped_callback_arg = 0;
@@ -265,8 +266,8 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
   auto ret = client_semaphore->Release(kMaximumQueuedFrames, nullptr);
   assert_true(ret);
 
-  AudioDriver* driver;
-  auto result = CreateDriver(index, client_semaphore, &driver);
+  AudioDriver* driver = nullptr;
+  auto result = CreateClientDriver(index, client_semaphore, &driver);
   if (XFAILED(result)) {
     XELOGE("AudioSystem::RegisterClient: CreateDriver failed for index={}",
            index);
@@ -327,55 +328,18 @@ void AudioSystem::SubmitFrame(size_t index, float* samples) {
 void AudioSystem::UnregisterClient(size_t index) {
   SCOPE_profile_cpu_f("apu");
 
-  // (Windows 诊断) MSVC 调试版 try_lock 会对 _Type==0 的互斥量直接
-  // Thrd_abort("trylock not supported by mutex")。打印原始字节定位
-  // clients_ 状态被谁破坏(struct 头 32B 后跟 std::mutex)。
-  {
-    const auto* raw = reinterpret_cast<const uint64_t*>(&clients_[index]);
-    XELOGI(
-        "audio: UnregisterClient({}) client@{:p} qwords {:016X} {:016X} "
-        "{:016X} {:016X} {:016X} {:016X}",
-        index, static_cast<const void*>(raw), raw[0], raw[1], raw[2], raw[3],
-        raw[4], raw[5]);
-  }
-
-  XELOGD("audio: UnregisterClient({}) acquiring global lock", index);
-  auto global_lock = global_critical_region_.Acquire();
   assert_true(index < kMaximumClientCount);
 
-  XELOGD("audio: UnregisterClient({}) locking client mutex", index);
-  // The worker holds this client mutex while running a guest audio
-  // callback. During savestate freeze the worker can be suspended while still
-  // holding it (AudioSystem::Pause gives up on the fence after 2s and relies
-  // on thread suspension), so a blocking lock here deadlocks the restore
-  // forever: the restore thread holds the global lock and waits for the client
-  // lock, while the suspended owner can never release it. Poll try_lock with
-  // a bounded timeout and, if the worker is frozen mid-callback, leak the
-  // entry instead of hanging - the old driver stays alive so the thawed
-  // worker keeps a valid object, and the guest heap is rebuilt wholesale by
-  // the memory restore anyway (so skipping SystemHeapFree is harmless).
-  std::unique_lock<std::mutex> guard(clients_[index].lock, std::defer_lock);
-  bool locked = false;
-  for (int attempt = 0; attempt < 50 && !locked; ++attempt) {
-    locked = guard.try_lock();
-    if (!locked) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-  }
-  if (!locked) {
-    XELOGW(
-        "audio: UnregisterClient({}) client mutex held by the frozen audio "
-        "worker (mid guest callback); leaking client entry to avoid a "
-        "savestate restore deadlock",
-        index);
-    return;
-  }
+  // Take the client lock first, the same order as the worker thread, which
+  // may need the global lock while running the client callback.
+  std::lock_guard<std::mutex> guard(clients_[index].lock);
+  auto global_lock = global_critical_region_.Acquire();
 
   XELOGD("audio: UnregisterClient({}) destroying driver", index);
   DestroyDriver(clients_[index].driver);
   XELOGD("audio: UnregisterClient({}) driver destroyed", index);
-  memory()->SystemHeapFree(clients_[index].wrapped_callback_arg);
   clients_[index].driver = nullptr;
+  memory()->SystemHeapFree(clients_[index].wrapped_callback_arg);
   clients_[index].callback = 0;
   clients_[index].callback_arg = 0;
   clients_[index].wrapped_callback_arg = 0;
@@ -389,6 +353,20 @@ void AudioSystem::UnregisterClient(size_t index) {
                                       std::chrono::milliseconds(0));
   } while (wait_result == xe::threading::WaitResult::kSuccess);
   assert_true(wait_result == xe::threading::WaitResult::kTimeout);
+}
+
+void AudioSystem::UnregisterAllClients() {
+  for (size_t i = 0; i < kMaximumClientCount; ++i) {
+    {
+      auto global_lock = global_critical_region_.Acquire();
+
+      if (!clients_[i].in_use) {
+        continue;
+      }
+    }
+
+    UnregisterClient(i);
+  }
 }
 
 bool AudioSystem::Save(ByteStream* stream) {
@@ -464,7 +442,7 @@ bool AudioSystem::Restore(ByteStream* stream) {
 
     AudioDriver* driver = nullptr;
     XELOGD("audio: Restore creating driver for client {}", id);
-    auto status = CreateDriver(id, client_semaphore, &driver);
+    auto status = CreateClientDriver(id, client_semaphore, &driver);
     XELOGD("audio: Restore created driver for client {} status {:08X}", id,
            status);
     if (XFAILED(status)) {
@@ -580,6 +558,32 @@ void AudioSystem::Resume() {
     if (worker_thread_) {
       worker_thread_->thread()->Resume(nullptr);
     }
+  }
+}
+
+X_STATUS AudioSystem::CreateClientDriver(size_t index,
+                                         xe::threading::Semaphore* semaphore,
+                                         AudioDriver** out_driver) {
+  *out_driver = nullptr;
+  X_STATUS result = CreateDriver(index, semaphore, out_driver);
+  if (result == X_STATUS_SUCCESS && *out_driver) {
+    return result;
+  }
+
+  if (*out_driver) {
+    DestroyDriver(*out_driver);
+  }
+  // The audio worker paces registered clients; release their slots immediately.
+  *out_driver = new nop::NopAudioDriver(semaphore);
+  XELOGW("APU: {} failed to create a driver for client {}; continuing silently",
+         name(), index);
+  return X_STATUS_SUCCESS;
+}
+
+void AudioSystem::DestroyDriver(AudioDriver* driver) {
+  if (driver) {
+    driver->Shutdown();
+    delete driver;
   }
 }
 

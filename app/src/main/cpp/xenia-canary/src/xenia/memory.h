@@ -10,11 +10,14 @@
 #ifndef XENIA_MEMORY_H_
 #define XENIA_MEMORY_H_
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -49,6 +52,12 @@ enum MemoryAllocationFlag : uint32_t {
   kMemoryAllocationCommit = 1 << 1,
 };
 
+enum class PageAllocResult : uint8_t {
+  kSuccess,
+  kConflictingAddresses,
+  kNoMemory,
+};
+
 enum MemoryProtectFlag : uint32_t {
   kMemoryProtectRead = 1 << 0,
   kMemoryProtectWrite = 1 << 1,
@@ -76,6 +85,20 @@ inline xe::memory::PageAccess ToPageAccess(uint32_t protect) {
     return xe::memory::PageAccess::kNoAccess;
   }
 }
+
+// A region of the encrypted 64k xex pages that NtAllocateEncryptedMemory
+// allocates from.
+struct EncryptedMemoryRegion {
+  uint32_t base;
+  uint32_t size;
+
+  bool Contains(uint32_t address) const { return address - base < size; }
+};
+
+constexpr EncryptedMemoryRegion kSystemEncryptedMemoryRegion = {0x8C000000,
+                                                                0x01000000};
+constexpr EncryptedMemoryRegion kTitleEncryptedMemoryRegion = {0x8D000000,
+                                                               0x03000000};
 
 // Equivalent to the Win32 MEMORY_BASIC_INFORMATION struct.
 struct HeapAllocationInfo {
@@ -163,6 +186,9 @@ class BaseHeap {
   // Dumps information about all allocations within the heap to the log.
   void DumpMap();
 
+  // Returns the base address and size of every allocation within the heap.
+  std::vector<std::pair<uint32_t, uint32_t>> GetAllocations();
+
   // Allocates pages with the given properties and allocation strategy.
   // This can reserve and commit the pages as well as set protection modes.
   // This will fail if not enough contiguous pages can be found.
@@ -196,12 +222,32 @@ class BaseHeap {
   // Partial overlapping pages will also be released.
   virtual bool Release(uint32_t address, uint32_t* out_region_size = nullptr);
 
+  // Releases whole pages from inside one region, splitting the region.
+  bool ReleasePages(uint32_t address, uint32_t size);
+
   // Modifies the protection mode of pages within the given range.
   virtual bool Protect(uint32_t address, uint32_t size, uint32_t protect,
                        uint32_t* old_protect = nullptr);
 
   // Queries information about the given region of pages.
   bool QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_info);
+
+  // Visits each page in [start, end) until visit returns false.
+  bool VisitPages(uint32_t start, uint32_t end,
+                  const std::function<bool(uint32_t address, uint32_t state,
+                                           uint32_t allocation_base)>& visit);
+
+  // Whether every page in [start, end) has the state bits, or is free if 0.
+  bool PagesHaveState(uint32_t start, uint32_t end, uint32_t state);
+
+  // Zeroes pages, making them writable for the write if they aren't.
+  void ZeroPages(uint32_t address, uint32_t size, uint32_t protect);
+
+  // Reserves, commits or resets the whole pages of a range at a base, and
+  // returns the pages covered in address and size.
+  PageAllocResult AllocPagesAt(uint32_t* address, uint32_t* size,
+                               uint32_t allocation_type, uint32_t protect,
+                               bool reset, bool zero);
 
   // Queries the size of the region containing the given address.
   bool QuerySize(uint32_t address, uint32_t* out_size);
@@ -210,11 +256,11 @@ class BaseHeap {
   bool QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size);
 
   // Queries the current protection mode of the region containing the given
-  // address.
-  bool QueryProtect(uint32_t address, uint32_t* out_protect);
+  // address, and its allocation state if out_state is set.
+  bool QueryProtect(uint32_t address, uint32_t* out_protect,
+                    uint32_t* out_state = nullptr);
 
-  // Queries the currently strictest readability and writability for the entire
-  // range.
+  // Queries access across committed pages in the inclusive address range.
   xe::memory::PageAccess QueryRangeAccess(uint32_t low_address,
                                           uint32_t high_address);
 
@@ -303,6 +349,9 @@ class PhysicalHeap : public BaseHeap {
   bool Decommit(uint32_t address, uint32_t size) override;
   bool Release(uint32_t base_address,
                uint32_t* out_region_size = nullptr) override;
+  // Releases the region in this view only, leaving the physical memory to be
+  // released separately (it may be mapped in other views as well).
+  bool ReleaseView(uint32_t base_address);
   bool Protect(uint32_t address, uint32_t size, uint32_t protect,
                uint32_t* old_protect = nullptr) override;
 
@@ -608,6 +657,12 @@ class Memory {
         const_cast<const Memory*>(this)->LookupHeap(address));
   }
 
+  // Queries access across committed pages in a guest virtual address range.
+  // Empty, overflowing, unmapped, or cross-heap ranges return kNoAccess.
+  // Returns kReadWrite if all pages are readable and writable, kReadOnly if
+  // all are readable, and kNoAccess otherwise.
+  xe::memory::PageAccess QueryRangeAccess(uint32_t address, uint32_t length);
+
   // Gets the heap with the given properties.
   BaseHeap* LookupHeapByType(bool physical, uint32_t page_size);
 
@@ -622,6 +677,16 @@ class Memory {
   // Dumps a map of all allocated memory to the log.
   void DumpMap();
 
+  // Records the allocations that exist before a title is launched, so the
+  // allocations made by titles can be told apart from system ones.
+  void CaptureSystemAllocations();
+  bool has_system_allocations() const { return has_system_allocations_; }
+  // Releases every allocation a title could have made since
+  // CaptureSystemAllocations, except those containing one of the
+  // preserved_addresses.
+  void ReleaseTitleAllocations(
+      const std::vector<uint32_t>& preserved_addresses);
+
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);
 
@@ -631,6 +696,9 @@ class Memory {
  private:
   int MapViews(uint8_t* mapping_base);
   void UnmapViews();
+
+  // Heaps titles allocate from. Executable images are released on unload.
+  std::array<BaseHeap*, 6> GetTitleHeaps();
 
   static uint32_t HostToGuestVirtualThunk(const void* context,
                                           const void* host_address);
@@ -679,6 +747,11 @@ class Memory {
     PhysicalHeap vC0000000;
     PhysicalHeap vE0000000;
   } heaps_;
+
+  bool has_system_allocations_ = false;
+  std::unordered_set<uint32_t> system_allocations_;
+  // Of the physical heap, whose addresses overlap the ones of v00000000.
+  std::unordered_set<uint32_t> system_physical_allocations_;
 
   friend class BaseHeap;
 

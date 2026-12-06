@@ -8,6 +8,8 @@
  */
 #include "xe_saf_disc_archive_device.h"
 
+#include <unistd.h>
+
 #include "xenia/base/literals.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
@@ -25,8 +27,17 @@ namespace xe {
         SAF_DiscZarchiveDevice::~SAF_DiscZarchiveDevice() {};
 
         bool SAF_DiscZarchiveDevice::Initialize() {
-            reader_ =
-                    std::unique_ptr<ZArchiveReader>(ZArchiveReader::OpenFromFile(DocumentFile::open_fd(saf_path_)));
+            const int fd = DocumentFile::open_fd(saf_path_);
+            if (fd < 0) {
+                XELOGE("Disc ZArchive could not open the SAF document");
+                return false;
+            }
+            const std::filesystem::path fd_path =
+                    std::filesystem::path("/proc/self/fd") /
+                    std::to_string(fd);
+            reader_ = std::unique_ptr<ZArchiveReader>(
+                    ZArchiveReader::OpenFromFile(fd_path));
+            close(fd);
 
             if (!reader_) {
                 XELOGE("Disc ZArchive could not be opened");

@@ -12,6 +12,8 @@ guarantee.
 ## Current scope
 
 - Based on `aenu1/ax360e` v1.21.
+- Vendored Xenia Canary is pinned to
+  `b18fd867d33a3045a7611fc222a9baca85982454`.
 - ARM64 (`arm64-v8a`) and Android 9+.
 - Separate application ID: `io.github.woofahrayetcode.ax360e`.
 - Dedicated signing identity; it installs beside other aX360e builds.
@@ -19,8 +21,9 @@ guarantee.
   ad manager.
 - The recorded Xenia Canary baseline and Android patch boundary are described
   in [UPSTREAM_PROVENANCE.md](docs/UPSTREAM_PROVENANCE.md).
-- Xenia Edge changes are considered only as isolated, attributed patches after
-  the Canary integration is stable.
+- Eleven small, cleanly applicable Xenia Edge correctness and Vulkan fixes are
+  included and attributed in [EDGE_AUDIT.md](docs/EDGE_AUDIT.md). The Edge
+  branch is not merged wholesale.
 
 The source does not contain Xbox BIOS files, MCPX data, game packages, ROMs,
 or copyrighted game assets. Supply only files that you own and are legally

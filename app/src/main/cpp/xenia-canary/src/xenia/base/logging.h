@@ -12,6 +12,8 @@
 
 #include <cstdarg>
 #include <cstdint>
+#include <cstdio>
+#include <mutex>
 #include <string>
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -59,8 +61,14 @@ class FileLogSink final : public LogSink {
   void Flush() override;
 
  private:
+  static constexpr size_t kBufferSize = 64 * 1024;
+
+  void WriteBuffer();
+
   FILE* file_;
   bool owns_file_;
+  std::mutex buffer_mutex_;
+  std::string buffer_;
 };
 
 class DebugPrintLogSink final : public LogSink {
@@ -149,9 +157,11 @@ struct LoggerBatch {
   void operator()(const char (&fmt)[fmtlen], Ts&&... args) {
     auto tmpres =
         fmt::format_to_n(thrd_buf, thrd_buf_rem, fmt::runtime(fmt), args...);
-    thrd_buf_rem -= tmpres.size;
+    // tmpres.size is the untruncated length.
+    const size_t written = static_cast<size_t>(tmpres.out - thrd_buf);
+    thrd_buf_rem -= written;
     thrd_buf = tmpres.out;
-    total_size += tmpres.size;
+    total_size += written;
   }
 
   void submit(char prefix_char) {

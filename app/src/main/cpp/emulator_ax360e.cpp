@@ -19,7 +19,7 @@
 #include "vkutil.h"
 #include "xe_vk_mesa_icd.h"
 
-//#include "cpptoml/include/cpptoml.h"
+#include "third_party/tomlplusplus/toml.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
