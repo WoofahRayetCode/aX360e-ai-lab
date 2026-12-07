@@ -719,6 +719,14 @@ static void j_set_performance_temperatures(JNIEnv *env, jobject self,
   ae::set_performance_temperatures(cpu_celsius, gpu_celsius);
 }
 
+static void j_set_performance_device_status(JNIEnv *env, jobject self,
+                                            jint thermal_status,
+                                            jfloat controller_battery,
+                                            jfloat phone_battery_celsius) {
+  ae::set_performance_device_status(thermal_status, controller_battery,
+                                    phone_battery_celsius);
+}
+
 int register_Emulator(JNIEnv *env) {
   static const JNINativeMethod methods[] = {
       {"setup_game_path", "(Ljava/lang/String;)V", (void *)j_setup_game_path},
@@ -741,6 +749,8 @@ int register_Emulator(JNIEnv *env) {
       {"set_performance_osd", "(ZI)V", (void *)j_set_performance_osd},
       {"set_performance_temperatures", "(FF)V",
        (void *)j_set_performance_temperatures},
+      {"set_performance_device_status", "(IFF)V",
+       (void *)j_set_performance_device_status},
   };
   return env->RegisterNatives(env->FindClass("aenu/emulator/Emulator"), methods,
                               sizeof(methods) / sizeof(methods[0]));

@@ -1349,6 +1349,57 @@ void ImGuiDrawer::DrawPerformanceOverlay(ImGuiIO& io) {
     } else {
       ImGui::TextUnformatted("GPU --");
     }
+    if (performance_thermal_status_ > 0) {
+      const char* thermal_label = "LIGHT";
+      ImVec4 thermal_color = ImVec4(0.45f, 0.94f, 0.78f, 1.0f);
+      switch (performance_thermal_status_) {
+        case 1:
+          thermal_label = "LIGHT";
+          thermal_color = ImVec4(0.95f, 0.83f, 0.35f, 1.0f);
+          break;
+        case 2:
+          thermal_label = "MODERATE";
+          thermal_color = ImVec4(1.0f, 0.72f, 0.35f, 1.0f);
+          break;
+        case 3:
+          thermal_label = "SEVERE";
+          thermal_color = ImVec4(1.0f, 0.43f, 0.29f, 1.0f);
+          break;
+        case 4:
+          thermal_label = "CRITICAL";
+          thermal_color = ImVec4(1.0f, 0.26f, 0.26f, 1.0f);
+          break;
+        case 5:
+          thermal_label = "EMERGENCY";
+          thermal_color = ImVec4(1.0f, 0.17f, 0.17f, 1.0f);
+          break;
+        case 6:
+          thermal_label = "SHUTDOWN";
+          thermal_color = ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
+          break;
+        default:
+          break;
+      }
+      ImGui::TextColored(thermal_color, "Thermal %s", thermal_label);
+      if (performance_phone_battery_celsius_ > 0.0f) {
+        ImGui::SameLine(0.f, 12.f);
+        ImGui::Text("Batt %.1f°C",
+                    double(performance_phone_battery_celsius_));
+      }
+      if (performance_controller_battery_ >= 0.0f) {
+        ImGui::SameLine(0.f, 8.f);
+        ImGui::Text("Pad %.0f%%", double(performance_controller_battery_));
+      }
+    } else if (performance_phone_battery_celsius_ > 0.0f) {
+      ImGui::Text("Battery %.1f°C",
+                  double(performance_phone_battery_celsius_));
+      if (performance_controller_battery_ >= 0.0f) {
+        ImGui::SameLine(0.f, 8.f);
+        ImGui::Text("Pad %.0f%%", double(performance_controller_battery_));
+      }
+    } else if (performance_controller_battery_ >= 0.0f) {
+      ImGui::Text("Pad %.0f%%", double(performance_controller_battery_));
+    }
 #endif
   }
   ImGui::End();

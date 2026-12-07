@@ -7,11 +7,15 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.hardware.BatteryState;
 import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HardwarePropertiesManager;
 import android.os.Message;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.preference.PreferenceManager;
 import android.text.Editable;
 import android.text.InputType;
@@ -178,6 +182,10 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
                         Emulator.get.set_performance_temperatures(0,0);
                     }
                 }
+                Emulator.get.set_performance_device_status(
+                        current_thermal_status(),
+                        controller_battery_percent(),
+                        phone_battery_celsius());
             }
             if(!quitting)
                 performance_handler.postDelayed(this,PERFORMANCE_TEMP_POLL_MS);
@@ -193,6 +201,52 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
             }
         }
         return hottest;
+    }
+
+    int current_thermal_status(){
+        if(Build.VERSION.SDK_INT<Build.VERSION_CODES.Q)
+            return -1;
+        try{
+            PowerManager power=
+                    (PowerManager)getSystemService(Context.POWER_SERVICE);
+            return power==null?-1:power.getCurrentThermalStatus();
+        }catch(RuntimeException e){
+            return -1;
+        }
+    }
+
+    static float controller_battery_percent(){
+        if(Build.VERSION.SDK_INT<Build.VERSION_CODES.S)
+            return -1;
+        for(int id:InputDevice.getDeviceIds()){
+            InputDevice device=InputDevice.getDevice(id);
+            if(device==null||!device.isExternal()||device.isVirtual()) continue;
+            int sources=device.getSources();
+            if((sources&(InputDevice.SOURCE_GAMEPAD|
+                    InputDevice.SOURCE_JOYSTICK))==0) continue;
+            try{
+                BatteryState battery=device.getBatteryState();
+                if(battery==null||!battery.isPresent()) continue;
+                float capacity=battery.getCapacity();
+                if(!Float.isNaN(capacity)&&capacity>=0&&capacity<=1)
+                    return capacity*100;
+            }catch(RuntimeException ignored){
+            }
+        }
+        return -1;
+    }
+
+    float phone_battery_celsius(){
+        try{
+            Intent battery=registerReceiver(null,new android.content.IntentFilter(
+                    Intent.ACTION_BATTERY_CHANGED));
+            if(battery==null) return 0;
+            int temperature=battery.getIntExtra(
+                    BatteryManager.EXTRA_TEMPERATURE,-1);
+            return temperature>=0?temperature/10.0f:0;
+        }catch(RuntimeException e){
+            return 0;
+        }
     }
     final Handler delay_on_create=new Handler(new Handler.Callback(){
         @Override

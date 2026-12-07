@@ -445,6 +445,18 @@ void EmulatorApp::SetPerformanceTemperatures(float cpu_celsius,
   });
 }
 
+void EmulatorApp::SetPerformanceDeviceStatus(int thermal_status,
+                                             float controller_battery,
+                                             float phone_battery_celsius) {
+  app_context().CallInUIThread(
+      [this, thermal_status, controller_battery, phone_battery_celsius]() {
+    if (emu_window && emu_window->imgui_drawer()) {
+      emu_window->imgui_drawer()->SetPerformanceDeviceStatus(
+          thermal_status, controller_battery, phone_battery_celsius);
+    }
+  });
+}
+
 bool EmulatorApp::OnInitialize() {
 
   xe::Profiler::Initialize();
@@ -1071,6 +1083,15 @@ void set_performance_temperatures(float cpu_celsius, float gpu_celsius) {
   EmulatorApp *app = g_windowed_app_ref;
   if (app && g_emu_boot_ready.load(std::memory_order_acquire)) {
     app->SetPerformanceTemperatures(cpu_celsius, gpu_celsius);
+  }
+}
+void set_performance_device_status(int thermal_status,
+                                   float controller_battery,
+                                   float phone_battery_celsius) {
+  EmulatorApp *app = g_windowed_app_ref;
+  if (app && g_emu_boot_ready.load(std::memory_order_acquire)) {
+    app->SetPerformanceDeviceStatus(thermal_status, controller_battery,
+                                    phone_battery_celsius);
   }
 }
 void quit() {}

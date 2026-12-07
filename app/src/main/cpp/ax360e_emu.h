@@ -169,6 +169,9 @@ public:
   create_input_drivers(xe::ui::Window *window);
   void SetPerformanceOverlayEnabled(bool enabled, int position);
   void SetPerformanceTemperatures(float cpu_celsius, float gpu_celsius);
+  void SetPerformanceDeviceStatus(int thermal_status,
+                                  float controller_battery,
+                                  float phone_battery_celsius);
   void emu_thr_main();
 };
 #endif // AX360E_AX360E_EMU_H
