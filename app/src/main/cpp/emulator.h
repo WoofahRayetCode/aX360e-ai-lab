@@ -37,6 +37,9 @@ extern void pause();
 extern void resume();
 extern void set_performance_osd(bool enabled, int position);
 extern void set_performance_temperatures(float cpu_celsius, float gpu_celsius);
+extern void set_performance_device_status(int thermal_status,
+                                          float controller_battery,
+                                          float phone_battery_celsius);
 extern void quit();
 // savestate
 extern bool save_state(const std::string &path);

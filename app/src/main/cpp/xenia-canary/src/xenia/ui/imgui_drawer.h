@@ -80,6 +80,13 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
     performance_cpu_celsius_ = cpu_celsius;
     performance_gpu_celsius_ = gpu_celsius;
   }
+  void SetPerformanceDeviceStatus(int thermal_status,
+                                  float controller_battery,
+                                  float phone_battery_celsius) {
+    performance_thermal_status_ = thermal_status;
+    performance_controller_battery_ = controller_battery;
+    performance_phone_battery_celsius_ = phone_battery_celsius;
+  }
 
   std::unique_ptr<ImmediateTexture> LoadImGuiIcon(
       std::span<const uint8_t> data);
@@ -208,6 +215,9 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   bool are_notifications_enabled_ = true;
   float performance_cpu_celsius_ = 0.0f;
   float performance_gpu_celsius_ = 0.0f;
+  int performance_thermal_status_ = -1;
+  float performance_controller_battery_ = -1.0f;
+  float performance_phone_battery_celsius_ = 0.0f;
 
   float font_size_ = 0.0f;
 
