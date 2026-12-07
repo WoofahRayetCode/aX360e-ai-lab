@@ -202,7 +202,6 @@ public class EmulatorActivity extends Activity implements SurfaceHolder.Callback
         }
         return hottest;
     }
-
     int current_thermal_status(){
         if(Build.VERSION.SDK_INT<Build.VERSION_CODES.Q)
             return -1;
